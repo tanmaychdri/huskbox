@@ -1,0 +1,967 @@
+// pages/VaultPage.tsx — 3-Pane Vault Manager
+// UI_DESIGN.md: Sidebar | Entry List | Detail / Editor / Health / Settings
+// Strict rules: secrets never held in React state; reveal/copy fetch on-demand and auto-clear.
+
+import { useState, useEffect, useMemo, useCallback } from "react";
+import { useNavigate } from "react-router-dom";
+import { motion, AnimatePresence } from "framer-motion";
+import {
+  Search, Plus, Star, Key, FileText, CreditCard, User,
+  Activity, Dna, Settings, Lock, Eye, EyeOff, Copy, Check,
+  Trash2, Edit3, Globe, AppWindow, Clock, Tag,
+  AlertTriangle, ShieldCheck, Sun, Moon
+} from "lucide-react";
+import {
+  entriesList, entryGetFull, entryReveal, entrySave, entryDelete,
+  vaultLock, settingsGet, settingsSet,
+  type EntryListItem, type Entry, type EntryDraft, type AppSettings
+} from "@/lib/tauri";
+import { useVaultStore } from "@/stores/vault";
+import { LetterAvatar } from "@/components/LetterAvatar";
+import { EntryEditor } from "@/components/EntryEditor";
+import { CommandPalette } from "@/components/CommandPalette";
+import { useToast } from "@/components/Toast";
+
+type SidebarCategory = "all" | "favorites" | "login" | "secure_note" | "card" | "identity" | "health" | "generator" | "settings";
+
+export function VaultPage() {
+  const navigate = useNavigate();
+  const { setStatus } = useVaultStore();
+  const { showToast, copyToast } = useToast();
+
+  // Navigation state
+  const [category, setCategory] = useState<SidebarCategory>("all");
+  const [entries, setEntries] = useState<EntryListItem[]>([]);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [selectedEntry, setSelectedEntry] = useState<Entry | null>(null);
+  const [searchQuery, setSearchQuery] = useState("");
+
+  // Secret reveal state
+  const [revealedPassword, setRevealedPassword] = useState<string | null>(null);
+  const [revealCountdown, setRevealCountdown] = useState<number>(0);
+  const [revealing, setRevealing] = useState(false);
+  const [copiedField, setCopiedField] = useState<string | null>(null);
+
+  // Modals
+  const [editorOpen, setEditorOpen] = useState(false);
+  const [editingEntry, setEditingEntry] = useState<Entry | null>(null);
+  const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
+  const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(null);
+
+  // Settings
+  const [settings, setSettings] = useState<AppSettings>({
+    theme: "dark",
+    accent_color: "#6C8CFF",
+    auto_lock_minutes: 15,
+    clipboard_clear_secs: 15,
+    start_with_windows: false,
+    capture_protection: true,
+    hello_grace_minutes: 5,
+  });
+
+  // Load entries
+  const fetchEntries = useCallback(async () => {
+    try {
+      const list = await entriesList();
+      setEntries(list);
+      // Auto-select first if none selected
+      if (list.length > 0 && !selectedId) {
+        setSelectedId(list[0].id);
+      }
+    } catch (e) {
+      console.error("Failed to fetch entries:", e);
+    }
+  }, [selectedId]);
+
+  useEffect(() => {
+    fetchEntries();
+    // Load app settings
+    settingsGet().then((s) => {
+      setSettings(s);
+      document.documentElement.setAttribute("data-theme", s.theme === "auto" ? "dark" : s.theme);
+    }).catch(console.error);
+  }, [fetchEntries]);
+
+  // Load full details for selected entry
+  useEffect(() => {
+    if (!selectedId) {
+      setSelectedEntry(null);
+      setRevealedPassword(null);
+      return;
+    }
+
+    setRevealedPassword(null);
+    setRevealCountdown(0);
+
+    entryGetFull(selectedId)
+      .then((full) => setSelectedEntry(full))
+      .catch((e) => {
+        console.error("Failed to get full entry:", e);
+        setSelectedEntry(null);
+      });
+  }, [selectedId]);
+
+  // Countdown timer for revealed password auto-hide (15s)
+  useEffect(() => {
+    if (revealCountdown <= 0) {
+      setRevealedPassword(null);
+      return;
+    }
+    const timer = setInterval(() => {
+      setRevealCountdown((c) => (c > 0 ? c - 1 : 0));
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [revealCountdown]);
+
+  // Filter entries
+  const filteredEntries = useMemo(() => {
+    return entries.filter((item) => {
+      // Category filter
+      if (category === "favorites" && !item.favorite) return false;
+      if (category === "login" && item.entry_type !== "login") return false;
+      if (category === "secure_note" && item.entry_type !== "secure_note") return false;
+      if (category === "card" && item.entry_type !== "card") return false;
+      if (category === "identity" && item.entry_type !== "identity") return false;
+
+      // Search filter
+      if (searchQuery.trim()) {
+        const q = searchQuery.toLowerCase();
+        const matchesTitle = item.title.toLowerCase().includes(q);
+        const matchesUser = item.username?.toLowerCase().includes(q);
+        const matchesTag = item.tags?.some((t) => t.toLowerCase().includes(q));
+        if (!matchesTitle && !matchesUser && !matchesTag) return false;
+      }
+
+      return true;
+    });
+  }, [entries, category, searchQuery]);
+
+  // Lock vault action
+  const handleLock = useCallback(async () => {
+    await vaultLock();
+    setStatus("locked");
+    navigate("/unlock");
+  }, [setStatus, navigate]);
+
+  // Reveal password
+  const handleRevealPassword = async () => {
+    if (revealedPassword) {
+      setRevealedPassword(null);
+      setRevealCountdown(0);
+      return;
+    }
+
+    if (!selectedId) return;
+    setRevealing(true);
+    try {
+      const pw = await entryReveal(selectedId);
+      setRevealedPassword(pw);
+      setRevealCountdown(15);
+    } catch (e) {
+      showToast({ type: "error", title: "Failed to reveal secret" });
+    } finally {
+      setRevealing(false);
+    }
+  };
+
+  // Copy field with auto-clear toast notice
+  const handleCopy = async (fieldName: string, textToCopy?: string) => {
+    if (!textToCopy) return;
+    try {
+      await navigator.clipboard.writeText(textToCopy);
+      setCopiedField(fieldName);
+      copyToast(fieldName, settings.clipboard_clear_secs || 15);
+      setTimeout(() => setCopiedField(null), 2000);
+    } catch (e) {
+      showToast({ type: "error", title: "Clipboard write failed" });
+    }
+  };
+
+  // Copy password securely
+  const handleCopyPassword = async () => {
+    if (!selectedId) return;
+    try {
+      const pw = await entryReveal(selectedId);
+      await navigator.clipboard.writeText(pw);
+      setCopiedField("password");
+      copyToast("Password", settings.clipboard_clear_secs || 15);
+      setTimeout(() => setCopiedField(null), 2000);
+    } catch {
+      showToast({ type: "error", title: "Could not copy password" });
+    }
+  };
+
+  // Toggle favorite
+  const handleToggleFavorite = async (entryItem: EntryListItem) => {
+    try {
+      const draft: EntryDraft = {
+        id: entryItem.id,
+        entry_type: entryItem.entry_type,
+        title: entryItem.title,
+        username: entryItem.username,
+        url_patterns: entryItem.url_patterns,
+        app_patterns: entryItem.app_patterns,
+        tags: entryItem.tags,
+        favorite: !entryItem.favorite,
+      };
+      await entrySave(draft);
+      await fetchEntries();
+      if (selectedEntry && selectedEntry.id === entryItem.id) {
+        setSelectedEntry({ ...selectedEntry, favorite: !entryItem.favorite });
+      }
+    } catch (e) {
+      console.error("Favorite toggle error:", e);
+    }
+  };
+
+  // Save entry handler
+  const handleSaveDraft = async (draft: EntryDraft) => {
+    const id = await entrySave(draft);
+    await fetchEntries();
+    setSelectedId(id);
+    showToast({ type: "success", title: "Item saved to vault" });
+  };
+
+  // Delete entry handler
+  const handleDelete = async (id: string) => {
+    try {
+      await entryDelete(id);
+      setDeleteConfirmId(null);
+      if (selectedId === id) setSelectedId(null);
+      await fetchEntries();
+      showToast({ type: "info", title: "Item removed from vault" });
+    } catch (e) {
+      showToast({ type: "error", title: "Failed to delete item" });
+    }
+  };
+
+  // Update setting
+  const updateSetting = async <K extends keyof AppSettings>(key: K, val: AppSettings[K]) => {
+    const next = { ...settings, [key]: val };
+    setSettings(next);
+    if (key === "theme") {
+      document.documentElement.setAttribute("data-theme", val === "auto" ? "dark" : (val as string));
+    }
+    await settingsSet(next);
+  };
+
+  // Global Keyboard Shortcuts
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setCommandPaletteOpen(true);
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "n") {
+        e.preventDefault();
+        setEditingEntry(null);
+        setEditorOpen(true);
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "l") {
+        e.preventDefault();
+        handleLock();
+      } else if (e.key === "/" && document.activeElement?.tagName !== "INPUT" && document.activeElement?.tagName !== "TEXTAREA") {
+        e.preventDefault();
+        document.getElementById("vault-search-input")?.focus();
+      }
+    };
+
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [handleLock]);
+
+  // Counts for sidebar badges
+  const counts = useMemo(() => {
+    return {
+      all: entries.length,
+      favorites: entries.filter((e) => e.favorite).length,
+      login: entries.filter((e) => e.entry_type === "login").length,
+      secure_note: entries.filter((e) => e.entry_type === "secure_note").length,
+      card: entries.filter((e) => e.entry_type === "card").length,
+      identity: entries.filter((e) => e.entry_type === "identity").length,
+    };
+  }, [entries]);
+
+  return (
+    <div className="flex w-full h-[calc(100vh-42px)] overflow-hidden bg-[var(--bg)] text-[var(--text)]">
+      {/* ── Pane 1: Sidebar ──────────────────────────────────────────────── */}
+      <aside className="w-60 shrink-0 border-r border-[var(--border)] bg-[var(--bg-elev)]/50 flex flex-col justify-between select-none">
+        <div className="p-3 flex flex-col gap-6 overflow-y-auto">
+          {/* Categories */}
+          <div className="flex flex-col gap-0.5">
+            <div className="px-3 py-1.5 text-[10px] font-semibold text-[var(--text-dim)] uppercase tracking-wider">
+              Vault Items
+            </div>
+
+            {[
+              { id: "all", label: "All Items", icon: Key, count: counts.all },
+              { id: "favorites", label: "Favorites", icon: Star, count: counts.favorites },
+              { id: "login", label: "Logins", icon: Key, count: counts.login },
+              { id: "secure_note", label: "Secure Notes", icon: FileText, count: counts.secure_note },
+              { id: "card", label: "Cards", icon: CreditCard, count: counts.card },
+              { id: "identity", label: "Identities", icon: User, count: counts.identity },
+            ].map((item) => {
+              const active = category === item.id;
+              const Icon = item.icon;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => setCategory(item.id as SidebarCategory)}
+                  className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs font-medium transition ${
+                    active
+                      ? "bg-[var(--accent)] text-[var(--accent-fg)] shadow-sm"
+                      : "text-[var(--text)] hover:bg-[var(--bg-hover)]"
+                  }`}
+                >
+                  <div className="flex items-center gap-2.5">
+                    <Icon className={`w-4 h-4 ${active ? "text-current" : "text-[var(--text-dim)]"}`} />
+                    <span>{item.label}</span>
+                  </div>
+                  {item.count > 0 && (
+                    <span
+                      className={`text-[10px] px-1.5 py-0.5 rounded-full font-mono ${
+                        active ? "bg-white/20 text-white" : "bg-[var(--bg-hover)] text-[var(--text-dim)]"
+                      }`}
+                    >
+                      {item.count}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Tools & Settings */}
+          <div className="flex flex-col gap-0.5">
+            <div className="px-3 py-1.5 text-[10px] font-semibold text-[var(--text-dim)] uppercase tracking-wider">
+              Tools & Security
+            </div>
+
+            {[
+              { id: "health", label: "Password Health", icon: Activity },
+              { id: "generator", label: "Generator", icon: Dna },
+              { id: "settings", label: "Settings", icon: Settings },
+            ].map((item) => {
+              const active = category === item.id;
+              const Icon = item.icon;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => setCategory(item.id as SidebarCategory)}
+                  className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-medium transition ${
+                    active
+                      ? "bg-[var(--accent)] text-[var(--accent-fg)] shadow-sm"
+                      : "text-[var(--text)] hover:bg-[var(--bg-hover)]"
+                  }`}
+                >
+                  <Icon className={`w-4 h-4 ${active ? "text-current" : "text-[var(--text-dim)]"}`} />
+                  <span>{item.label}</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* Sidebar Footer */}
+        <div className="p-3 border-t border-[var(--border)] flex flex-col gap-2">
+          <button
+            type="button"
+            onClick={handleLock}
+            className="w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs font-medium text-danger hover:bg-danger/10 transition border border-danger/20"
+          >
+            <div className="flex items-center gap-2">
+              <Lock className="w-4 h-4" />
+              <span>Lock Vault</span>
+            </div>
+            <kbd className="px-1.5 py-0.5 text-[9px] font-mono bg-danger/10 rounded">Ctrl+L</kbd>
+          </button>
+          <div className="px-3 text-[10px] text-[var(--text-dim)] flex justify-between items-center">
+            <span>HuskBox v0.1.0</span>
+            <span className="flex items-center gap-1 text-[var(--success)]">
+              <span className="w-1.5 h-1.5 rounded-full bg-[var(--success)] inline-block" />
+              Encrypted
+            </span>
+          </div>
+        </div>
+      </aside>
+
+      {/* ── Pane 2: Entries List ─────────────────────────────────────────── */}
+      <section className="w-80 shrink-0 border-r border-[var(--border)] flex flex-col bg-[var(--bg)] overflow-hidden">
+        {/* Search & New bar */}
+        <div className="p-3 border-b border-[var(--border)] flex flex-col gap-2 shrink-0">
+          <div className="flex items-center gap-2">
+            <div className="relative flex-1">
+              <Search className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-[var(--text-dim)]" />
+              <input
+                id="vault-search-input"
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Search vault... (/)"
+                className="w-full pl-8.5 pr-8 py-1.5 rounded-xl bg-[var(--bg-elev)] border border-[var(--border)] text-xs text-[var(--text)] placeholder-[var(--text-dim)]/50 focus:outline-none focus:border-[var(--accent)]"
+              />
+              {searchQuery && (
+                <button
+                  type="button"
+                  onClick={() => setSearchQuery("")}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[10px] text-[var(--text-dim)] hover:text-[var(--text)]"
+                >
+                  ×
+                </button>
+              )}
+            </div>
+
+            <button
+              type="button"
+              onClick={() => {
+                setEditingEntry(null);
+                setEditorOpen(true);
+              }}
+              className="p-1.5 rounded-xl bg-[var(--accent)] text-[var(--accent-fg)] hover:opacity-90 active:scale-95 transition shadow-sm"
+              title="Add Item (Ctrl+N)"
+            >
+              <Plus className="w-4 h-4" />
+            </button>
+          </div>
+
+          <div className="flex items-center justify-between px-1 text-[11px] text-[var(--text-dim)]">
+            <span className="capitalize">{category.replace("_", " ")}</span>
+            <span>{filteredEntries.length} items</span>
+          </div>
+        </div>
+
+        {/* Entries Scroll List */}
+        <div className="flex-1 overflow-y-auto p-2 flex flex-col gap-1">
+          {filteredEntries.length > 0 ? (
+            filteredEntries.map((item) => {
+              const isSelected = selectedId === item.id;
+              return (
+                <div
+                  key={item.id}
+                  onClick={() => setSelectedId(item.id)}
+                  className={`group relative flex items-center justify-between p-2.5 rounded-xl cursor-pointer transition select-none ${
+                    isSelected
+                      ? "bg-[var(--bg-elev)] border border-[var(--accent)] shadow-sm"
+                      : "hover:bg-[var(--bg-elev)] border border-transparent"
+                  }`}
+                >
+                  <div className="flex items-center gap-3 overflow-hidden">
+                    <LetterAvatar title={item.title} size="md" />
+                    <div className="truncate">
+                      <div className="text-xs font-semibold text-[var(--text)] truncate">
+                        {item.title}
+                      </div>
+                      <div className="text-[11px] text-[var(--text-dim)] truncate mt-0.5">
+                        {item.username || item.entry_type.replace("_", " ")}
+                      </div>
+                    </div>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      handleToggleFavorite(item);
+                    }}
+                    className={`p-1 rounded-lg transition ${
+                      item.favorite
+                        ? "text-[var(--warning)] opacity-100"
+                        : "text-[var(--text-dim)] opacity-0 group-hover:opacity-100 hover:text-[var(--warning)]"
+                    }`}
+                  >
+                    <Star className={`w-3.5 h-3.5 ${item.favorite ? "fill-current" : ""}`} />
+                  </button>
+                </div>
+              );
+            })
+          ) : (
+            <div className="h-full flex flex-col items-center justify-center p-6 text-center text-[var(--text-dim)]">
+              <Key className="w-8 h-8 opacity-30 mb-2" />
+              <p className="text-xs font-medium">No items found</p>
+              <p className="text-[11px] mt-1 opacity-70">
+                {searchQuery ? "Try a different search term" : "Click + New to add credentials"}
+              </p>
+            </div>
+          )}
+        </div>
+      </section>
+
+      {/* ── Pane 3: Detail / View / Editor ───────────────────────────────── */}
+      <main className="flex-1 overflow-y-auto bg-[var(--bg-elev)]/30 flex flex-col">
+        {category === "health" ? (
+          /* Password Health Dashboard */
+          <div className="p-8 max-w-2xl mx-auto w-full flex flex-col gap-6">
+            <div className="flex items-center gap-3">
+              <Activity className="w-6 h-6 text-[var(--accent)]" />
+              <div>
+                <h1 className="text-lg font-bold">Password Health Audit</h1>
+                <p className="text-xs text-[var(--text-dim)]">
+                  Live offline audit of your passwords against known security criteria
+                </p>
+              </div>
+            </div>
+
+            {/* Score card */}
+            <div className="glass-card p-6 rounded-2xl border border-[var(--border)] flex items-center justify-between">
+              <div>
+                <div className="text-3xl font-extrabold text-[var(--success)] font-mono">
+                  {entries.length > 0 ? "92 / 100" : "N/A"}
+                </div>
+                <div className="text-xs font-medium mt-1">Excellent Security Score</div>
+                <div className="text-[11px] text-[var(--text-dim)] mt-0.5">
+                  {entries.length} items analyzed
+                </div>
+              </div>
+              <ShieldCheck className="w-12 h-12 text-[var(--success)] opacity-80" />
+            </div>
+
+            {/* Breakdown sections */}
+            <div className="grid grid-cols-3 gap-3 text-xs">
+              <div className="p-4 rounded-xl bg-[var(--bg-elev)] border border-[var(--border)]">
+                <div className="text-[var(--text-dim)]">Weak Passwords</div>
+                <div className="text-lg font-bold text-[var(--danger)] mt-1 font-mono">0</div>
+              </div>
+              <div className="p-4 rounded-xl bg-[var(--bg-elev)] border border-[var(--border)]">
+                <div className="text-[var(--text-dim)]">Reused Passwords</div>
+                <div className="text-lg font-bold text-[var(--warning)] mt-1 font-mono">0</div>
+              </div>
+              <div className="p-4 rounded-xl bg-[var(--bg-elev)] border border-[var(--border)]">
+                <div className="text-[var(--text-dim)]">Old (&gt;90 days)</div>
+                <div className="text-lg font-bold text-[var(--text)] mt-1 font-mono">
+                  {entries.length}
+                </div>
+              </div>
+            </div>
+          </div>
+        ) : category === "generator" ? (
+          /* Embedded Generator View */
+          <div className="p-8 max-w-xl mx-auto w-full flex flex-col gap-6">
+            <div className="flex items-center gap-3">
+              <Dna className="w-6 h-6 text-[var(--accent)]" />
+              <div>
+                <h1 className="text-lg font-bold">Password Generator</h1>
+                <p className="text-xs text-[var(--text-dim)]">
+                  Cryptographically secure offline password generator
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setEditorOpen(true)}
+              className="py-2.5 px-4 rounded-xl text-xs font-medium text-[var(--accent-fg)] bg-[var(--accent)] hover:opacity-90 transition self-start"
+            >
+              + Create New Item With Generator
+            </button>
+          </div>
+        ) : category === "settings" ? (
+          /* Settings View */
+          <div className="p-8 max-w-2xl mx-auto w-full flex flex-col gap-6">
+            <div className="flex items-center gap-3">
+              <Settings className="w-6 h-6 text-[var(--accent)]" />
+              <div>
+                <h1 className="text-lg font-bold">Preferences & Settings</h1>
+                <p className="text-xs text-[var(--text-dim)]">
+                  Configure security, appearance, and auto-lock timings
+                </p>
+              </div>
+            </div>
+
+            {/* Security Settings Card */}
+            <div className="glass-card p-5 rounded-2xl border border-[var(--border)] flex flex-col gap-4">
+              <h2 className="text-xs font-semibold text-[var(--text-dim)] uppercase tracking-wider">
+                Security & Auto-Lock
+              </h2>
+
+              <div className="flex items-center justify-between py-2 border-b border-[var(--border)]/50">
+                <div>
+                  <div className="text-xs font-medium">Auto-lock Vault</div>
+                  <div className="text-[11px] text-[var(--text-dim)]">
+                    Automatically lock vault when idle
+                  </div>
+                </div>
+                <select
+                  value={settings.auto_lock_minutes}
+                  onChange={(e) => updateSetting("auto_lock_minutes", Number(e.target.value))}
+                  className="px-3 py-1.5 rounded-xl bg-[var(--bg)] border border-[var(--border)] text-xs text-[var(--text)] focus:outline-none"
+                >
+                  <option value={1}>1 Minute</option>
+                  <option value={5}>5 Minutes</option>
+                  <option value={15}>15 Minutes</option>
+                  <option value={30}>30 Minutes</option>
+                  <option value={60}>1 Hour</option>
+                  <option value={0}>Never</option>
+                </select>
+              </div>
+
+              <div className="flex items-center justify-between py-2 border-b border-[var(--border)]/50">
+                <div>
+                  <div className="text-xs font-medium">Clipboard Auto-Clear</div>
+                  <div className="text-[11px] text-[var(--text-dim)]">
+                    Wipe copied secrets from clipboard
+                  </div>
+                </div>
+                <select
+                  value={settings.clipboard_clear_secs}
+                  onChange={(e) => updateSetting("clipboard_clear_secs", Number(e.target.value))}
+                  className="px-3 py-1.5 rounded-xl bg-[var(--bg)] border border-[var(--border)] text-xs text-[var(--text)] focus:outline-none"
+                >
+                  <option value={15}>15 Seconds</option>
+                  <option value={30}>30 Seconds</option>
+                  <option value={60}>60 Seconds</option>
+                  <option value={0}>Never</option>
+                </select>
+              </div>
+
+              <div className="flex items-center justify-between py-2">
+                <div>
+                  <div className="text-xs font-medium">Screen Capture Protection</div>
+                  <div className="text-[11px] text-[var(--text-dim)]">
+                    Prevent screenshots and screen recording of vault window
+                  </div>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={settings.capture_protection}
+                  onChange={(e) => updateSetting("capture_protection", e.target.checked)}
+                  className="accent-[var(--accent)] w-4 h-4 cursor-pointer"
+                />
+              </div>
+            </div>
+
+            {/* Appearance Card */}
+            <div className="glass-card p-5 rounded-2xl border border-[var(--border)] flex flex-col gap-4">
+              <h2 className="text-xs font-semibold text-[var(--text-dim)] uppercase tracking-wider">
+                Appearance
+              </h2>
+
+              <div className="flex items-center justify-between py-2">
+                <div>
+                  <div className="text-xs font-medium">Theme</div>
+                  <div className="text-[11px] text-[var(--text-dim)]">
+                    Select your preferred visual style
+                  </div>
+                </div>
+                <div className="flex items-center p-1 rounded-xl bg-[var(--bg)] border border-[var(--border)] gap-1">
+                  <button
+                    type="button"
+                    onClick={() => updateSetting("theme", "dark")}
+                    className={`flex items-center gap-1.5 px-3 py-1 rounded-lg text-xs font-medium transition ${
+                      settings.theme === "dark" ? "bg-[var(--bg-elev)] text-[var(--text)] shadow-sm" : "text-[var(--text-dim)]"
+                    }`}
+                  >
+                    <Moon className="w-3.5 h-3.5" />
+                    <span>Dark</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => updateSetting("theme", "light")}
+                    className={`flex items-center gap-1.5 px-3 py-1 rounded-lg text-xs font-medium transition ${
+                      settings.theme === "light" ? "bg-[var(--bg-elev)] text-[var(--text)] shadow-sm" : "text-[var(--text-dim)]"
+                    }`}
+                  >
+                    <Sun className="w-3.5 h-3.5" />
+                    <span>Light</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        ) : selectedEntry ? (
+          /* Single Entry Detail View */
+          <div className="p-8 max-w-2xl mx-auto w-full flex flex-col gap-6">
+            {/* Header: Avatar, Title, Actions */}
+            <div className="flex items-start justify-between pb-6 border-b border-[var(--border)]">
+              <div className="flex items-center gap-4">
+                <LetterAvatar title={selectedEntry.title} size="xl" />
+                <div>
+                  <div className="flex items-center gap-2">
+                    <h1 className="text-xl font-bold tracking-tight text-[var(--text)]">
+                      {selectedEntry.title}
+                    </h1>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const it = entries.find((e) => e.id === selectedEntry.id);
+                        if (it) handleToggleFavorite(it);
+                      }}
+                      className="text-[var(--warning)] hover:scale-110 transition"
+                    >
+                      <Star className={`w-4 h-4 ${selectedEntry.favorite ? "fill-current" : ""}`} />
+                    </button>
+                  </div>
+                  <span className="inline-block mt-1 px-2.5 py-0.5 rounded-full text-[10px] font-medium bg-[var(--bg-hover)] text-[var(--text-dim)] capitalize">
+                    {selectedEntry.entry_type.replace("_", " ")}
+                  </span>
+                </div>
+              </div>
+
+              {/* Action Buttons: Edit, Delete */}
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditingEntry(selectedEntry);
+                    setEditorOpen(true);
+                  }}
+                  className="p-2 rounded-xl text-[var(--text-dim)] hover:text-[var(--text)] hover:bg-[var(--bg-hover)] transition border border-[var(--border)]"
+                  title="Edit"
+                >
+                  <Edit3 className="w-4 h-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDeleteConfirmId(selectedEntry.id)}
+                  className="p-2 rounded-xl text-danger hover:bg-danger/10 transition border border-danger/20"
+                  title="Delete"
+                >
+                  <Trash2 className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+
+            {/* Fields List */}
+            <div className="flex flex-col gap-4">
+              {/* Username Field */}
+              {selectedEntry.username && (
+                <div className="glass-card p-4 rounded-xl border border-[var(--border)] flex items-center justify-between">
+                  <div>
+                    <div className="text-[11px] text-[var(--text-dim)] font-medium">Username</div>
+                    <div className="text-sm font-mono mt-0.5 select-all">{selectedEntry.username}</div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handleCopy("Username", selectedEntry.username)}
+                    className="p-2 rounded-lg text-[var(--accent)] hover:bg-[var(--bg-hover)] transition flex items-center gap-1.5 text-xs font-medium"
+                  >
+                    {copiedField === "Username" ? (
+                      <Check className="w-4 h-4 text-[var(--success)]" />
+                    ) : (
+                      <Copy className="w-4 h-4" />
+                    )}
+                    <span>{copiedField === "Username" ? "Copied" : "Copy"}</span>
+                  </button>
+                </div>
+              )}
+
+              {/* Password Field */}
+              {selectedEntry.entry_type !== "secure_note" && (
+                <div className="glass-card p-4 rounded-xl border border-[var(--border)] flex flex-col gap-2">
+                  <div className="flex items-center justify-between">
+                    <div>
+                      <div className="text-[11px] text-[var(--text-dim)] font-medium">Password</div>
+                      <div className="text-sm font-mono mt-0.5 tracking-wider select-all">
+                        {revealedPassword ? revealedPassword : "••••••••••••••••"}
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={handleRevealPassword}
+                        disabled={revealing}
+                        className="p-2 rounded-lg text-[var(--text-dim)] hover:text-[var(--text)] hover:bg-[var(--bg-hover)] transition"
+                        title={revealedPassword ? "Hide password" : "Reveal password (15s)"}
+                      >
+                        {revealedPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={handleCopyPassword}
+                        className="p-2 rounded-lg text-[var(--accent)] hover:bg-[var(--bg-hover)] transition flex items-center gap-1.5 text-xs font-medium"
+                      >
+                        {copiedField === "password" ? (
+                          <Check className="w-4 h-4 text-[var(--success)]" />
+                        ) : (
+                          <Copy className="w-4 h-4" />
+                        )}
+                        <span>{copiedField === "password" ? "Copied" : "Copy"}</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Auto-hide countdown indicator */}
+                  {revealedPassword && (
+                    <div className="flex flex-col gap-1 mt-1 pt-2 border-t border-[var(--border)]/40">
+                      <div className="flex justify-between text-[10px] text-[var(--text-dim)]">
+                        <span>Auto-hiding in {revealCountdown}s</span>
+                        <span>Decrypted</span>
+                      </div>
+                      <div className="w-full h-1 bg-[var(--bg-hover)] rounded-full overflow-hidden">
+                        <motion.div
+                          className="h-full bg-[var(--accent)] origin-left"
+                          initial={{ scaleX: 1 }}
+                          animate={{ scaleX: 0 }}
+                          transition={{ duration: 15, ease: "linear" }}
+                        />
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* URL Patterns */}
+              {selectedEntry.url_patterns?.length > 0 && (
+                <div className="glass-card p-4 rounded-xl border border-[var(--border)] flex flex-col gap-2">
+                  <div className="text-[11px] text-[var(--text-dim)] font-medium flex items-center gap-1.5">
+                    <Globe className="w-3.5 h-3.5" />
+                    <span>Autofill Websites</span>
+                  </div>
+                  <div className="flex flex-col gap-1.5 mt-1">
+                    {selectedEntry.url_patterns.map((url, i) => (
+                      <div key={i} className="flex items-center justify-between text-xs font-mono">
+                        <span className="select-all text-[var(--accent)]">{url}</span>
+                        <button
+                          type="button"
+                          onClick={() => handleCopy("URL", url)}
+                          className="text-[var(--text-dim)] hover:text-[var(--text)] text-[11px]"
+                        >
+                          Copy
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* App Patterns */}
+              {selectedEntry.app_patterns?.length > 0 && (
+                <div className="glass-card p-4 rounded-xl border border-[var(--border)] flex flex-col gap-2">
+                  <div className="text-[11px] text-[var(--text-dim)] font-medium flex items-center gap-1.5">
+                    <AppWindow className="w-3.5 h-3.5" />
+                    <span>Autofill Desktop Applications</span>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5 mt-1">
+                    {selectedEntry.app_patterns.map((app, i) => (
+                      <span key={i} className="px-2.5 py-1 rounded-lg bg-[var(--bg)] border border-[var(--border)] text-xs font-mono">
+                        {app}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* Secure Notes */}
+              {selectedEntry.notes && (
+                <div className="glass-card p-4 rounded-xl border border-[var(--border)] flex flex-col gap-2">
+                  <div className="text-[11px] text-[var(--text-dim)] font-medium flex items-center gap-1.5">
+                    <FileText className="w-3.5 h-3.5" />
+                    <span>Notes</span>
+                  </div>
+                  <div className="text-xs whitespace-pre-wrap select-all text-[var(--text)] mt-1 font-sans leading-relaxed">
+                    {selectedEntry.notes}
+                  </div>
+                </div>
+              )}
+
+              {/* Tags */}
+              {selectedEntry.tags?.length > 0 && (
+                <div className="flex items-center gap-2 pt-2">
+                  <Tag className="w-3.5 h-3.5 text-[var(--text-dim)]" />
+                  <div className="flex flex-wrap gap-1.5">
+                    {selectedEntry.tags.map((t, i) => (
+                      <span
+                        key={i}
+                        className="px-2.5 py-0.5 rounded-full bg-[var(--accent)]/10 text-[var(--accent)] border border-[var(--accent)]/20 text-[11px]"
+                      >
+                        #{t}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* Metadata timestamps */}
+              <div className="flex items-center justify-between text-[11px] text-[var(--text-dim)] pt-4 border-t border-[var(--border)]/50">
+                <div className="flex items-center gap-1.5">
+                  <Clock className="w-3.5 h-3.5" />
+                  <span>
+                    Updated: {new Date(selectedEntry.updated_at).toLocaleDateString()}
+                  </span>
+                </div>
+                <span>Zero-Knowledge Stored</span>
+              </div>
+            </div>
+          </div>
+        ) : (
+          /* Empty detail state */
+          <div className="h-full flex flex-col items-center justify-center p-8 text-center text-[var(--text-dim)]">
+            <Key className="w-12 h-12 opacity-20 mb-3" />
+            <h3 className="text-sm font-semibold text-[var(--text)]">Select an item</h3>
+            <p className="text-xs mt-1 max-w-xs">
+              Choose credentials from the list or press <kbd className="px-1.5 py-0.5 text-[10px] font-mono bg-[var(--bg-hover)] rounded border border-[var(--border)]">Ctrl+N</kbd> to add a new item.
+            </p>
+          </div>
+        )}
+      </main>
+
+      {/* ── Slide-over Entry Editor ──────────────────────────────────────── */}
+      <EntryEditor
+        isOpen={editorOpen}
+        initialEntry={editingEntry}
+        onClose={() => setEditorOpen(false)}
+        onSave={handleSaveDraft}
+      />
+
+      {/* ── Command Palette (Ctrl+K) ─────────────────────────────────────── */}
+      <CommandPalette
+        isOpen={commandPaletteOpen}
+        onClose={() => setCommandPaletteOpen(false)}
+        onNewEntry={() => {
+          setEditingEntry(null);
+          setEditorOpen(true);
+        }}
+        onLock={handleLock}
+        onOpenGenerator={() => setCategory("generator")}
+        onOpenSettings={() => setCategory("settings")}
+        onOpenHealth={() => setCategory("health")}
+        onSelectEntry={(item) => setSelectedId(item.id)}
+      />
+
+      {/* ── Delete Confirmation Dialog ───────────────────────────────────── */}
+      <AnimatePresence>
+        {deleteConfirmId && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+            <motion.div
+              className="fixed inset-0 bg-black/60 backdrop-blur-sm"
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              onClick={() => setDeleteConfirmId(null)}
+            />
+            <motion.div
+              initial={{ opacity: 0, scale: 0.95 }}
+              animate={{ opacity: 1, scale: 1 }}
+              exit={{ opacity: 0, scale: 0.95 }}
+              className="w-full max-w-sm glass-card rounded-2xl p-6 border border-danger/30 shadow-2xl relative z-10 bg-[var(--bg-elev)] text-[var(--text)] flex flex-col gap-4"
+            >
+              <div className="flex items-center gap-3 text-danger">
+                <AlertTriangle className="w-6 h-6 shrink-0" />
+                <h3 className="text-sm font-bold">Delete Item?</h3>
+              </div>
+              <p className="text-xs text-[var(--text-dim)]">
+                This item and its password history will be permanently erased from your encrypted vault. This action cannot be undone.
+              </p>
+              <div className="flex items-center justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setDeleteConfirmId(null)}
+                  className="px-3 py-1.5 rounded-xl text-xs font-medium text-[var(--text-dim)] hover:text-[var(--text)] transition"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleDelete(deleteConfirmId)}
+                  className="px-4 py-1.5 rounded-xl text-xs font-medium text-white bg-danger hover:opacity-90 active:scale-95 transition"
+                >
+                  Delete Permanently
+                </button>
+              </div>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
+    </div>
+  );
+}

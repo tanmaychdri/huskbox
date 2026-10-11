@@ -1,0 +1,87 @@
+// components/TitleBar.tsx — custom draggable title bar
+// Uses Tauri window management; no focus steal; snap-layout friendly
+
+import { getCurrentWindow } from "@tauri-apps/api/window";
+import { Minus, Square, X } from "lucide-react";
+import { useVaultStore } from "@/stores/vault";
+import { vaultLock } from "@/lib/tauri";
+
+export function TitleBar() {
+  const { status, lock } = useVaultStore();
+  const appWindow = getCurrentWindow();
+
+  const handleMinimize = () => appWindow.minimize();
+  const handleMaximize = () => appWindow.toggleMaximize();
+  const handleClose = () => appWindow.close();
+
+  const handleLock = async () => {
+    await vaultLock();
+    lock();
+  };
+
+  return (
+    <div
+      className="titlebar flex items-center justify-between h-10 px-4 select-none shrink-0"
+      style={{
+        background: "color-mix(in srgb, var(--bg) 70%, transparent)",
+        borderBottom: "1px solid var(--border)",
+      }}
+    >
+      {/* App identity */}
+      <div className="flex items-center gap-2.5">
+        <div
+          className="w-5 h-5 rounded gradient-accent flex items-center justify-center"
+          aria-hidden="true"
+        >
+          <span className="text-white font-bold text-xs">H</span>
+        </div>
+        <span
+          className="font-semibold text-sm"
+          style={{ color: "var(--text)" }}
+        >
+          HuskBox
+        </span>
+      </div>
+
+      {/* Window controls */}
+      <div className="titlebar-btn flex items-center gap-1">
+        {status === "unlocked" && (
+          <button
+            onClick={handleLock}
+            className="hb-btn-ghost titlebar-btn flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs mr-2"
+            title="Lock vault"
+            aria-label="Lock vault"
+          >
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <rect x="3" y="11" width="18" height="11" rx="2" ry="2"/>
+              <path d="M7 11V7a5 5 0 0 1 10 0v4"/>
+            </svg>
+            Lock
+          </button>
+        )}
+
+        <button
+          onClick={handleMinimize}
+          className="titlebar-btn w-8 h-8 flex items-center justify-center rounded-md hover:bg-[var(--bg-hover)] transition-colors"
+          aria-label="Minimize"
+        >
+          <Minus size={14} style={{ color: "var(--text-dim)" }} />
+        </button>
+        <button
+          onClick={handleMaximize}
+          className="titlebar-btn w-8 h-8 flex items-center justify-center rounded-md hover:bg-[var(--bg-hover)] transition-colors"
+          aria-label="Maximize"
+        >
+          <Square size={12} style={{ color: "var(--text-dim)" }} />
+        </button>
+        <button
+          onClick={handleClose}
+          className="titlebar-btn w-8 h-8 flex items-center justify-center rounded-md hover:bg-red-500/20 transition-colors group"
+          aria-label="Close"
+        >
+          <X size={14} className="group-hover:text-[var(--danger)]" style={{ color: "var(--text-dim)" }} />
+        </button>
+      </div>
+    </div>
+  );
+}

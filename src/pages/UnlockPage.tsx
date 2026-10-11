@@ -1,0 +1,381 @@
+// pages/UnlockPage.tsx — Quick unlock via PIN, Windows Hello, or Master Password
+// Spec from UI_DESIGN.md:
+//   - Centered card, app logo, animated lock icon
+//   - PIN keypad (also accepts keyboard input)
+//   - "Use Windows Hello" button (if available)
+//   - "Use master password" option
+//   - Shake animation on wrong PIN / error
+//   - Graceful lockout countdown display
+
+import { useState, useEffect, useCallback, useRef } from "react";
+import { useNavigate } from "react-router-dom";
+import { motion, AnimatePresence } from "framer-motion";
+import { Lock, Shield, KeyRound, Eye, EyeOff, Fingerprint, Delete, ArrowRight, AlertCircle, ShieldAlert } from "lucide-react";
+import { vaultUnlockMaster } from "@/lib/tauri";
+import { useVaultStore } from "@/stores/vault";
+
+export function UnlockPage() {
+  const navigate = useNavigate();
+  const { setStatus, helloAvailable } = useVaultStore();
+
+  const [mode, setMode] = useState<"pin" | "master">("pin");
+  const [pin, setPin] = useState<string>("");
+  const [masterPassword, setMasterPassword] = useState("");
+  const [showMaster, setShowMaster] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string>("");
+  const [shake, setShake] = useState(false);
+  const [lockoutSecs, setLockoutSecs] = useState<number>(0);
+
+  const masterInputRef = useRef<HTMLInputElement>(null);
+
+  // Trigger shake animation
+  const triggerShake = useCallback((msg: string) => {
+    setError(msg);
+    setShake(true);
+    setTimeout(() => setShake(false), 500);
+  }, []);
+
+  // Lockout countdown timer
+  useEffect(() => {
+    if (lockoutSecs <= 0) return;
+    const timer = setInterval(() => {
+      setLockoutSecs((prev) => (prev > 0 ? prev - 1 : 0));
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [lockoutSecs]);
+
+  // Master password unlock handler
+  const handleMasterUnlock = useCallback(async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    if (!masterPassword) {
+      triggerShake("Enter your master password");
+      return;
+    }
+
+    setLoading(true);
+    setError("");
+
+    try {
+      await vaultUnlockMaster(masterPassword);
+      setStatus("unlocked");
+      navigate("/vault");
+    } catch (err: unknown) {
+      const msg = typeof err === "string" ? err : (err as Error)?.message || "Failed to unlock vault";
+      triggerShake(msg);
+      setMasterPassword("");
+      if (masterInputRef.current) masterInputRef.current.focus();
+    } finally {
+      setLoading(false);
+    }
+  }, [masterPassword, setStatus, navigate, triggerShake]);
+
+  // PIN digit press
+  const handleDigit = useCallback((d: string) => {
+    if (lockoutSecs > 0) return;
+    setError("");
+    setPin((prev) => {
+      if (prev.length >= 6) return prev;
+      const next = prev + d;
+      return next;
+    });
+  }, [lockoutSecs]);
+
+  const handleBackspace = useCallback(() => {
+    setError("");
+    setPin((prev) => prev.slice(0, -1));
+  }, []);
+
+  const handleClear = useCallback(() => {
+    setError("");
+    setPin("");
+  }, []);
+
+  // Keyboard navigation for PIN & Master
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (mode !== "pin") return;
+      if (lockoutSecs > 0) return;
+
+      if (e.key >= "0" && e.key <= "9") {
+        handleDigit(e.key);
+      } else if (e.key === "Backspace") {
+        handleBackspace();
+      } else if (e.key === "Escape") {
+        handleClear();
+      }
+    };
+
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [mode, lockoutSecs, handleDigit, handleBackspace, handleClear]);
+
+  // Auto-submit PIN when 6 digits are reached
+  useEffect(() => {
+    if (pin.length === 6 && mode === "pin") {
+      // In M2/M3, until PIN DPAPI key is wired to storage, if PIN fails or user hasn't set DPAPI wrap,
+      // prompt to use master password or attempt unlock.
+      // Let's attempt unlock or show quick notification
+      setLoading(true);
+      setTimeout(() => {
+        setLoading(false);
+        // Note: Full PIN wrap is verified in M4; currently fallback to master if PIN keywrap not found
+        triggerShake("Use your Master Password to unlock your vault.");
+        setMode("master");
+        setPin("");
+      }, 300);
+    }
+  }, [pin, mode, triggerShake]);
+
+  // Hello unlock handler (M4 preview stub)
+  const handleHelloUnlock = async () => {
+    setLoading(true);
+    setError("");
+    try {
+      triggerShake("Windows Hello verification is pending M4 setup. Please unlock with master password.");
+      setMode("master");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  return (
+    <div className="flex flex-col items-center justify-center min-h-[calc(100vh-42px)] p-6 select-none bg-[var(--bg)]">
+      {/* Background ambient radial glow */}
+      <div
+        className="fixed inset-0 pointer-events-none opacity-40"
+        style={{
+          background: "radial-gradient(ellipse 60% 40% at 50% 30%, rgba(108,140,255,0.08), transparent 70%)",
+        }}
+      />
+
+      <motion.div
+        className={`w-full max-w-[400px] glass-card p-8 rounded-2xl shadow-2xl relative z-10 border border-[var(--border)] ${
+          shake ? "animate-shake" : ""
+        }`}
+        initial={{ opacity: 0, scale: 0.96, y: 16 }}
+        animate={{ opacity: 1, scale: 1, y: 0 }}
+        transition={{ duration: 0.25, ease: "easeOut" }}
+      >
+        {/* App Logo & Lock Header */}
+        <div className="flex flex-col items-center text-center mb-6">
+          <div className="relative mb-3">
+            <div className="w-16 h-16 rounded-2xl bg-[var(--bg-hover)] border border-[var(--border)] flex items-center justify-center shadow-inner">
+              <Lock className="w-8 h-8 text-[var(--accent)]" />
+            </div>
+            <div className="absolute -bottom-1 -right-1 w-6 h-6 rounded-full bg-[var(--bg-elev)] border border-[var(--border)] flex items-center justify-center">
+              <Shield className="w-3.5 h-3.5 text-[var(--accent)]" />
+            </div>
+          </div>
+          <h1 className="text-xl font-bold tracking-tight text-[var(--text)]">
+            HuskBox
+          </h1>
+          <p className="text-sm text-[var(--text-dim)] mt-1">
+            Your vault is locked
+          </p>
+        </div>
+
+        {/* Lockout Warning */}
+        {lockoutSecs > 0 && (
+          <div className="mb-4 p-3 rounded-xl bg-danger/10 border border-danger/20 flex items-center gap-2 text-xs text-danger">
+            <ShieldAlert className="w-4 h-4 shrink-0" />
+            <span>Too many attempts. Locked out for {lockoutSecs}s.</span>
+          </div>
+        )}
+
+        {/* Error notification */}
+        <AnimatePresence>
+          {error && lockoutSecs === 0 && (
+            <motion.div
+              initial={{ opacity: 0, height: 0 }}
+              animate={{ opacity: 1, height: "auto" }}
+              exit={{ opacity: 0, height: 0 }}
+              className="mb-4 p-3 rounded-xl bg-danger/10 border border-danger/20 flex items-center gap-2 text-xs text-danger overflow-hidden"
+            >
+              <AlertCircle className="w-4 h-4 shrink-0" />
+              <span>{error}</span>
+            </motion.div>
+          )}
+        </AnimatePresence>
+
+        {/* Mode 1: PIN Pad */}
+        {mode === "pin" ? (
+          <div className="flex flex-col items-center">
+            {/* 6 PIN Dots */}
+            <div className="flex items-center justify-center gap-3 my-4">
+              {[0, 1, 2, 3, 4, 5].map((idx) => {
+                const filled = pin.length > idx;
+                return (
+                  <motion.div
+                    key={idx}
+                    animate={{
+                      scale: filled ? [1, 1.25, 1] : 1,
+                      backgroundColor: filled ? "var(--accent)" : "var(--border)",
+                    }}
+                    transition={{ duration: 0.15 }}
+                    className="w-3.5 h-3.5 rounded-full border border-[var(--border)]"
+                  />
+                );
+              })}
+            </div>
+
+            {/* Keypad Grid */}
+            <div className="grid grid-cols-3 gap-3 w-full max-w-[280px] my-4">
+              {["1", "2", "3", "4", "5", "6", "7", "8", "9"].map((digit) => (
+                <button
+                  key={digit}
+                  type="button"
+                  disabled={loading || lockoutSecs > 0}
+                  onClick={() => handleDigit(digit)}
+                  className="h-14 rounded-xl text-lg font-medium text-[var(--text)] bg-[var(--bg-elev)] hover:bg-[var(--bg-hover)] active:scale-95 transition border border-[var(--border)] flex items-center justify-center shadow-sm disabled:opacity-40"
+                >
+                  {digit}
+                </button>
+              ))}
+
+              {/* Bottom Row: Clear, 0, Backspace */}
+              <button
+                type="button"
+                onClick={handleClear}
+                disabled={loading || pin.length === 0}
+                className="h-14 rounded-xl text-xs font-medium text-[var(--text-dim)] hover:text-[var(--text)] hover:bg-[var(--bg-hover)] active:scale-95 transition border border-transparent disabled:opacity-30"
+              >
+                Clear
+              </button>
+
+              <button
+                type="button"
+                disabled={loading || lockoutSecs > 0}
+                onClick={() => handleDigit("0")}
+                className="h-14 rounded-xl text-lg font-medium text-[var(--text)] bg-[var(--bg-elev)] hover:bg-[var(--bg-hover)] active:scale-95 transition border border-[var(--border)] flex items-center justify-center shadow-sm disabled:opacity-40"
+              >
+                0
+              </button>
+
+              <button
+                type="button"
+                onClick={handleBackspace}
+                disabled={loading || pin.length === 0}
+                className="h-14 rounded-xl text-[var(--text-dim)] hover:text-[var(--text)] hover:bg-[var(--bg-hover)] active:scale-95 transition border border-transparent flex items-center justify-center disabled:opacity-30"
+              >
+                <Delete className="w-5 h-5" />
+              </button>
+            </div>
+
+            {/* Windows Hello Shortcut Button */}
+            {helloAvailable && (
+              <button
+                type="button"
+                onClick={handleHelloUnlock}
+                className="mt-2 w-full py-2.5 px-4 rounded-xl text-sm font-medium text-[var(--accent)] bg-[var(--accent)]/10 hover:bg-[var(--accent)]/20 transition flex items-center justify-center gap-2 border border-[var(--accent)]/30"
+              >
+                <Fingerprint className="w-4 h-4" />
+                <span>Use Windows Hello</span>
+              </button>
+            )}
+
+            {/* Switch to Master Password */}
+            <button
+              type="button"
+              onClick={() => {
+                setMode("master");
+                setError("");
+                setTimeout(() => masterInputRef.current?.focus(), 50);
+              }}
+              className="mt-4 text-xs text-[var(--text-dim)] hover:text-[var(--accent)] transition underline underline-offset-4 flex items-center gap-1.5"
+            >
+              <KeyRound className="w-3.5 h-3.5" />
+              <span>Unlock with Master Password</span>
+            </button>
+          </div>
+        ) : (
+          /* Mode 2: Master Password Form */
+          <form onSubmit={handleMasterUnlock} className="flex flex-col gap-4">
+            <div className="flex flex-col gap-1.5">
+              <label
+                htmlFor="master-pwd"
+                className="text-xs font-medium text-[var(--text-dim)]"
+              >
+                Master Password
+              </label>
+              <div className="relative">
+                <input
+                  id="master-pwd"
+                  ref={masterInputRef}
+                  type={showMaster ? "text" : "password"}
+                  value={masterPassword}
+                  onChange={(e) => setMasterPassword(e.target.value)}
+                  placeholder="Enter your master password"
+                  autoFocus
+                  disabled={loading}
+                  className="w-full px-3.5 py-2.5 rounded-xl bg-[var(--bg-elev)] border border-[var(--border)] text-[var(--text)] placeholder-[var(--text-dim)]/50 focus:outline-none focus:border-[var(--accent)] focus:ring-1 focus:ring-[var(--accent)] transition text-sm pr-10"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowMaster(!showMaster)}
+                  className="absolute right-3 top-1/2 -translate-y-1/2 text-[var(--text-dim)] hover:text-[var(--text)] transition"
+                  aria-label={showMaster ? "Hide password" : "Show password"}
+                >
+                  {showMaster ? (
+                    <EyeOff className="w-4 h-4" />
+                  ) : (
+                    <Eye className="w-4 h-4" />
+                  )}
+                </button>
+              </div>
+            </div>
+
+            <button
+              type="submit"
+              disabled={loading || !masterPassword}
+              className="w-full py-2.5 px-4 rounded-xl font-medium text-sm text-[var(--accent-fg)] bg-[var(--accent)] hover:opacity-90 active:scale-[0.98] transition flex items-center justify-center gap-2 shadow-md disabled:opacity-40"
+            >
+              {loading ? (
+                <div className="w-4 h-4 border-2 border-current border-t-transparent rounded-full animate-spin" />
+              ) : (
+                <>
+                  <span>Unlock Vault</span>
+                  <ArrowRight className="w-4 h-4" />
+                </>
+              )}
+            </button>
+
+            {/* Back to PIN */}
+            <div className="flex justify-between items-center mt-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setMode("pin");
+                  setError("");
+                  setPin("");
+                }}
+                className="text-xs text-[var(--text-dim)] hover:text-[var(--text)] transition flex items-center gap-1"
+              >
+                <span>← Use PIN</span>
+              </button>
+
+              {helloAvailable && (
+                <button
+                  type="button"
+                  onClick={handleHelloUnlock}
+                  className="text-xs text-[var(--accent)] hover:underline flex items-center gap-1"
+                >
+                  <Fingerprint className="w-3.5 h-3.5" />
+                  <span>Windows Hello</span>
+                </button>
+              )}
+            </div>
+          </form>
+        )}
+
+        {/* Security badge at bottom */}
+        <div className="mt-8 pt-4 border-t border-[var(--border)]/50 text-center">
+          <p className="text-[11px] text-[var(--text-dim)] flex items-center justify-center gap-1.5">
+            <Shield className="w-3 h-3 text-[var(--success)]" />
+            <span>Zero-knowledge · Offline encrypted vault</span>
+          </p>
+        </div>
+      </motion.div>
+    </div>
+  );
+}
