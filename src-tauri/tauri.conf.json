@@ -34,7 +34,7 @@
         "label": "popup",
         "title": "HuskBox Popup",
         "width": 320,
-        "height": 160,
+        "height": 220,
         "decorations": false,
         "transparent": true,
         "alwaysOnTop": true,

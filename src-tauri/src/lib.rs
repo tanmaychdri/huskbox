@@ -2,6 +2,7 @@
 // Modules: crypto, vault, auth, commands, settings
 // Rule: no unwrap() outside tests, no secrets in logs
 
+pub mod autofill;
 pub mod commands;
 pub mod crypto;
 pub mod vault;
@@ -42,6 +43,11 @@ pub fn run() {
             // Register managed state
             app.manage(AppState::new(data_dir));
 
+            // Initialize and register autofill detector state & service
+            let detector_state = std::sync::Arc::new(autofill::DetectorState::new());
+            app.manage(detector_state.clone());
+            autofill::start_autofill_service(app.handle().clone(), detector_state);
+
             // Ensure popup window starts hidden
             if let Some(popup) = app.get_webview_window("popup") {
                 let _ = popup.hide();
@@ -72,6 +78,11 @@ pub fn run() {
             // Settings
             commands::settings_get,
             commands::settings_set,
+            // Autofill engine
+            autofill::autofill_get_context,
+            autofill::autofill_get_matches,
+            autofill::autofill_fill,
+            autofill::autofill_dismiss,
         ])
         .run(tauri::generate_context!())
         .expect("error while running HuskBox");

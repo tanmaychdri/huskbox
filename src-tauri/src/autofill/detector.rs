@@ -1,0 +1,248 @@
+// autofill/detector.rs — Detect active window, browser forms, and global autofill hotkeys.
+
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
+use tauri::{AppHandle, Emitter, Manager, PhysicalPosition};
+
+#[cfg(windows)]
+use windows::Win32::Foundation::{HWND, POINT, RECT};
+#[cfg(windows)]
+use windows::Win32::System::Com::{
+    CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED,
+};
+#[cfg(windows)]
+use windows::Win32::System::Threading::{
+    OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_FORMAT, PROCESS_QUERY_LIMITED_INFORMATION,
+};
+#[cfg(windows)]
+use windows::Win32::UI::Accessibility::{CUIAutomation, IUIAutomation};
+#[cfg(windows)]
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    RegisterHotKey, MOD_ALT, MOD_CONTROL, MOD_SHIFT,
+};
+#[cfg(windows)]
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetCursorPos, GetForegroundWindow, GetWindowTextW, GetWindowThreadProcessId, PeekMessageW,
+    MSG, PM_REMOVE, WM_HOTKEY,
+};
+
+#[derive(Clone, Debug, serde::Serialize)]
+pub struct AutofillContext {
+    pub target_hwnd: isize,
+    pub process_name: String,
+    pub window_title: String,
+    pub is_browser: bool,
+    pub domain_hint: String,
+    pub timestamp_ms: u64,
+}
+
+impl Default for AutofillContext {
+    fn default() -> Self {
+        Self {
+            target_hwnd: 0,
+            process_name: String::new(),
+            window_title: String::new(),
+            is_browser: false,
+            domain_hint: String::new(),
+            timestamp_ms: 0,
+        }
+    }
+}
+
+pub struct DetectorState {
+    pub current_context: Mutex<Option<AutofillContext>>,
+}
+
+impl DetectorState {
+    pub fn new() -> Self {
+        Self {
+            current_context: Mutex::new(None),
+        }
+    }
+}
+
+/// Start background autofill detector service.
+pub fn start_autofill_service(app: AppHandle, detector_state: Arc<DetectorState>) {
+    thread::spawn(move || {
+        #[cfg(windows)]
+        run_detector_loop(app, detector_state);
+    });
+}
+
+#[cfg(windows)]
+fn run_detector_loop(app: AppHandle, detector_state: Arc<DetectorState>) {
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+    }
+
+    // Register global hotkeys:
+    // 1: Ctrl+Alt+K
+    // 2: Ctrl+Shift+L
+    unsafe {
+        let _ = RegisterHotKey(HWND(0 as *mut _), 1, MOD_CONTROL | MOD_ALT, 0x4B); // 'K'
+        let _ = RegisterHotKey(HWND(0 as *mut _), 2, MOD_CONTROL | MOD_SHIFT, 0x4C); // 'L'
+    }
+
+    let uia: Option<IUIAutomation> = unsafe {
+        CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).ok()
+    };
+
+    let mut last_detected_rect = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+    let mut last_detection_time = Instant::now() - Duration::from_secs(10);
+    let mut msg: MSG = MSG::default();
+
+    loop {
+        // 1. Process Hotkey messages
+        unsafe {
+            while PeekMessageW(&mut msg, HWND(0 as *mut _), WM_HOTKEY, WM_HOTKEY, PM_REMOVE).as_bool() {
+                if msg.message == WM_HOTKEY {
+                    tracing::info!("Autofill hotkey triggered");
+                    trigger_popup_at_cursor(&app, &detector_state);
+                }
+            }
+        }
+
+        // 2. Poll focused element if UIA is available
+        if let Some(ref uia_client) = uia {
+            if let Ok(element) = unsafe { uia_client.GetFocusedElement() } {
+                let is_password = unsafe { element.CurrentIsPassword() }.unwrap_or(windows::Win32::Foundation::BOOL(0)).as_bool();
+                if is_password {
+                    if let Ok(rect) = unsafe { element.CurrentBoundingRectangle() } {
+                        let is_same_rect = rect.left == last_detected_rect.left
+                            && rect.top == last_detected_rect.top
+                            && rect.right == last_detected_rect.right;
+                        
+                        let now = Instant::now();
+                        if !is_same_rect || now.duration_since(last_detection_time) > Duration::from_secs(6) {
+                            last_detected_rect = rect;
+                            last_detection_time = now;
+
+                            trigger_popup_at_rect(&app, &detector_state, rect);
+                        }
+                    }
+                }
+            }
+        }
+
+        thread::sleep(Duration::from_millis(250));
+    }
+
+    #[allow(unreachable_code)]
+    unsafe {
+        CoUninitialize();
+    }
+}
+
+#[cfg(windows)]
+fn get_active_window_info() -> (isize, String, String, bool, String) {
+    let hwnd = unsafe { GetForegroundWindow() };
+    if hwnd.0.is_null() {
+        return (0, String::new(), String::new(), false, String::new());
+    }
+
+    let mut title_buf = [0u16; 512];
+    let len = unsafe { GetWindowTextW(hwnd, &mut title_buf) };
+    let window_title = String::from_utf16_lossy(&title_buf[..len as usize]);
+
+    let mut pid: u32 = 0;
+    unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+
+    let mut process_name = String::new();
+    if pid > 0 {
+        if let Ok(handle) = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) } {
+            let mut img_buf = [0u16; 1024];
+            let mut img_len = img_buf.len() as u32;
+            if unsafe {
+                QueryFullProcessImageNameW(handle, PROCESS_NAME_FORMAT(0), windows::core::PWSTR(img_buf.as_mut_ptr()), &mut img_len)
+            }.is_ok() {
+                let full_path = String::from_utf16_lossy(&img_buf[..img_len as usize]);
+                if let Some(name) = full_path.split('\\').last() {
+                    process_name = name.to_lowercase();
+                }
+            }
+        }
+    }
+
+    let is_browser = process_name.contains("firefox")
+        || process_name.contains("chrome")
+        || process_name.contains("msedge")
+        || process_name.contains("brave")
+        || process_name.contains("opera");
+
+    // Extract domain hint from window title (e.g. "GitHub: Let's build from here - Mozilla Firefox")
+    let domain_hint = extract_domain_hint(&window_title, &process_name);
+
+    (hwnd.0 as isize, process_name, window_title, is_browser, domain_hint)
+}
+
+fn extract_domain_hint(title: &str, process: &str) -> String {
+    let lower = title.to_lowercase();
+    for token in lower.split(|c: char| !c.is_alphanumeric() && c != '.') {
+        if token.contains('.') && token.len() >= 4 && !token.ends_with('.') {
+            return token.to_string();
+        }
+    }
+    // Check known services in title
+    for service in &["github", "google", "amazon", "apple", "reddit", "twitter", "x.com", "microsoft", "netflix", "discord", "spotify", "slack", "gitlab"] {
+        if lower.contains(service) {
+            return service.to_string();
+        }
+    }
+    if !process.is_empty() {
+        return process.replace(".exe", "");
+    }
+    "app".to_string()
+}
+
+#[cfg(windows)]
+fn trigger_popup_at_cursor(app: &AppHandle, detector_state: &Arc<DetectorState>) {
+    let mut pt = POINT { x: 0, y: 0 };
+    unsafe {
+        let _ = GetCursorPos(&mut pt);
+    }
+    show_popup(app, detector_state, pt.x, pt.y + 12);
+}
+
+#[cfg(windows)]
+fn trigger_popup_at_rect(app: &AppHandle, detector_state: &Arc<DetectorState>, rect: RECT) {
+    let x = rect.left;
+    let y = rect.bottom + 6;
+    show_popup(app, detector_state, x, y);
+}
+
+#[cfg(windows)]
+fn show_popup(app: &AppHandle, detector_state: &Arc<DetectorState>, x: i32, y: i32) {
+    let (hwnd, process_name, window_title, is_browser, domain_hint) = get_active_window_info();
+
+    // Ignore HuskBox's own windows
+    if process_name.contains("huskbox") {
+        return;
+    }
+
+    let context = AutofillContext {
+        target_hwnd: hwnd,
+        process_name,
+        window_title,
+        is_browser,
+        domain_hint,
+        timestamp_ms: std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as u64,
+    };
+
+    if let Ok(mut lock) = detector_state.current_context.lock() {
+        *lock = Some(context.clone());
+    }
+
+    if let Some(popup) = app.get_webview_window("popup") {
+        // Clamp coordinates within screen bounds
+        let px = x.max(10);
+        let py = y.max(10);
+        let _ = popup.set_position(PhysicalPosition::new(px, py));
+        let _ = popup.show();
+        let _ = popup.set_focus();
+        let _ = app.emit("autofill-context", context);
+    }
+}

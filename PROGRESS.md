@@ -9,8 +9,8 @@
 | **M2** | Onboarding + Unlock UI (4-step onboarding, PIN pad, Master Password, Lockout) | ✅ Complete |
 | **M3** | Vault UI (3-pane layout, search, CRUD, letter avatars, generator, health, settings) | ✅ Complete |
 | **M4** | PIN + Windows Hello (DPAPI wrap, KeyCredentialManager/UserConsentVerifier) | ⏳ Next |
-| **M5** | Detector + Popup (UIA focus listener, password-field detection, no-activate popup) | 📋 Planned |
-| **M6** | Filler + Auth-Gated Autofill (UIA SetValue, SendInput, origin binding) | 📋 Planned |
+| **M5** | Detector + Popup (UIA focus listener, password-field detection, global hotkey) | ✅ Complete |
+| **M6** | Filler + SendInput Keystroke Injection (Unicode SendInput, Tab navigation) | ✅ Complete |
 | **M7** | Save-new-login + exclusions | 📋 Planned |
 | **M8** | Import/Export, Backup, Health expansions | 📋 Planned |
 | **M9** | Hardening & Polish (capture protection, tray icon, NSIS installer) | 📋 Planned |
