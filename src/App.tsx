@@ -45,7 +45,7 @@ export default function App() {
         style={{ background: "transparent" }}
       >
         <TitleBar />
-        <div className="flex-1 overflow-hidden" style={{ background: "var(--bg)" }}>
+        <div className="flex-1 flex flex-col min-h-0 overflow-hidden" style={{ background: "var(--bg)" }}>
           <Routes>
             <Route path="/onboarding" element={<OnboardingPage />} />
             <Route path="/unlock" element={<UnlockPage />} />

@@ -179,52 +179,52 @@ export function OnboardingPage() {
       </div>
 
       {/* Step card */}
-      <div className="glass-card w-full max-w-md overflow-hidden" style={{ minHeight: 420 }}>
-        <AnimatePresence mode="wait" custom={dir}>
-          <motion.div
-            key={step}
-            custom={dir}
-            variants={slideVariants}
-            initial="enter"
-            animate="center"
-            exit="exit"
-            transition={{ duration: 0.22, ease: [0.25, 0.46, 0.45, 0.94] }}
-            className="p-8 flex flex-col h-full"
-            style={{ minHeight: 420 }}
-          >
+      <div className="glass-card w-full max-w-lg flex flex-col rounded-2xl p-7 shadow-2xl border border-[var(--border)]">
+        <div className="flex-1 flex flex-col min-h-[380px] justify-between">
+          <AnimatePresence mode="wait" custom={dir}>
+            <motion.div
+              key={step}
+              custom={dir}
+              variants={slideVariants}
+              initial="enter"
+              animate="center"
+              exit="exit"
+              transition={{ duration: 0.22, ease: [0.25, 0.46, 0.45, 0.94] }}
+              className="flex flex-col flex-1"
+            >
 
-            {/* ── Step 0: Welcome ── */}
-            {step === 0 && (
-              <div className="flex flex-col items-center text-center gap-6 flex-1 justify-center">
-                <div className="w-20 h-20 rounded-2xl gradient-accent flex items-center justify-center shadow-app">
-                  <Lock size={36} color="white" strokeWidth={2} />
-                </div>
-                <div>
-                  <h1 className="text-xl font-bold mb-2" style={{ color: "var(--text)" }}>
-                    Welcome to HuskBox
-                  </h1>
-                  <p className="text-sm" style={{ color: "var(--text-dim)", lineHeight: 1.7 }}>
-                    Your passwords, stored entirely on your device.<br />
-                    No cloud. No accounts. Nothing leaves this PC.
-                  </p>
-                </div>
-                <div className="flex flex-col gap-3 w-full mt-2">
-                  {[
-                    { icon: Shield, text: "Military-grade encryption (Argon2id + XChaCha20)" },
-                    { icon: Key, text: "Autofill in any browser or app, via Windows Hello" },
-                    { icon: Lock, text: "System-wide form detection — no browser extension needed" },
-                  ].map(({ icon: Icon, text }) => (
-                    <div key={text} className="flex items-center gap-3 text-sm" style={{ color: "var(--text-dim)" }}>
-                      <div className="w-7 h-7 rounded-lg flex items-center justify-center shrink-0"
-                        style={{ background: "color-mix(in srgb, var(--accent) 15%, transparent)" }}>
-                        <Icon size={14} style={{ color: "var(--accent)" }} />
+              {/* ── Step 0: Welcome ── */}
+              {step === 0 && (
+                <div className="flex flex-col items-center text-center gap-5 flex-1 justify-center py-2">
+                  <div className="w-16 h-16 rounded-2xl gradient-accent flex items-center justify-center shadow-app">
+                    <Lock size={32} color="white" strokeWidth={2} />
+                  </div>
+                  <div>
+                    <h1 className="text-xl font-bold mb-1.5" style={{ color: "var(--text)" }}>
+                      Welcome to HuskBox
+                    </h1>
+                    <p className="text-sm" style={{ color: "var(--text-dim)", lineHeight: 1.6 }}>
+                      Your passwords, stored entirely on your device.<br />
+                      No cloud. No accounts. Nothing leaves this PC.
+                    </p>
+                  </div>
+                  <div className="flex flex-col gap-2.5 w-full mt-1">
+                    {[
+                      { icon: Shield, text: "Military-grade encryption (Argon2id + XChaCha20)" },
+                      { icon: Key, text: "Autofill in any browser or app, via Windows Hello" },
+                      { icon: Lock, text: "System-wide form detection — no browser extension needed" },
+                    ].map(({ icon: Icon, text }) => (
+                      <div key={text} className="flex items-center gap-3 text-sm" style={{ color: "var(--text-dim)" }}>
+                        <div className="w-7 h-7 rounded-lg flex items-center justify-center shrink-0"
+                          style={{ background: "color-mix(in srgb, var(--accent) 15%, transparent)" }}>
+                          <Icon size={14} style={{ color: "var(--accent)" }} />
+                        </div>
+                        {text}
                       </div>
-                      {text}
-                    </div>
-                  ))}
+                    ))}
+                  </div>
                 </div>
-              </div>
-            )}
+              )}
 
             {/* ── Step 1: Master password ── */}
             {step === 1 && (
@@ -474,10 +474,11 @@ export function OnboardingPage() {
         </AnimatePresence>
 
         {/* Navigation */}
-        <div className="flex items-center justify-between px-8 pb-8">
+        <div className="flex items-center justify-between pt-6 mt-6 border-t border-[var(--border)]">
           <button
+            type="button"
             onClick={back}
-            className="hb-btn hb-btn-ghost gap-2"
+            className="hb-btn hb-btn-ghost gap-2 cursor-pointer"
             style={{ visibility: step === 0 ? "hidden" : "visible" }}
           >
             <ChevronLeft size={16} />
@@ -485,9 +486,10 @@ export function OnboardingPage() {
           </button>
 
           <button
+            type="button"
             onClick={next}
             disabled={loading || (step === 3 && !recoverySaved)}
-            className="hb-btn hb-btn-primary gap-2 min-w-28"
+            className="hb-btn hb-btn-primary gap-2 min-w-32 py-2.5 px-5 font-semibold text-sm cursor-pointer shadow-md"
           >
             {loading ? (
               <span className="flex items-center gap-2">
@@ -508,6 +510,7 @@ export function OnboardingPage() {
           </button>
         </div>
       </div>
+    </div>
 
       {/* Step label */}
       <p className="mt-6 text-xs" style={{ color: "var(--text-dim)" }}>

@@ -21,14 +21,15 @@ export function TitleBar() {
 
   return (
     <div
-      className="titlebar flex items-center justify-between h-10 px-4 select-none shrink-0"
+      data-tauri-drag-region
+      className="flex items-center justify-between h-10 px-4 select-none shrink-0"
       style={{
         background: "color-mix(in srgb, var(--bg) 70%, transparent)",
         borderBottom: "1px solid var(--border)",
       }}
     >
       {/* App identity */}
-      <div className="flex items-center gap-2.5">
+      <div data-tauri-drag-region className="flex items-center gap-2.5 pointer-events-none">
         <div
           className="w-5 h-5 rounded gradient-accent flex items-center justify-center"
           aria-hidden="true"
@@ -44,11 +45,11 @@ export function TitleBar() {
       </div>
 
       {/* Window controls */}
-      <div className="titlebar-btn flex items-center gap-1">
+      <div className="flex items-center gap-1 z-10">
         {status === "unlocked" && (
           <button
             onClick={handleLock}
-            className="hb-btn-ghost titlebar-btn flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs mr-2"
+            className="hb-btn-ghost flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs mr-2 cursor-pointer"
             title="Lock vault"
             aria-label="Lock vault"
           >
@@ -62,21 +63,21 @@ export function TitleBar() {
 
         <button
           onClick={handleMinimize}
-          className="titlebar-btn w-8 h-8 flex items-center justify-center rounded-md hover:bg-[var(--bg-hover)] transition-colors"
+          className="w-8 h-8 flex items-center justify-center rounded-md hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
           aria-label="Minimize"
         >
           <Minus size={14} style={{ color: "var(--text-dim)" }} />
         </button>
         <button
           onClick={handleMaximize}
-          className="titlebar-btn w-8 h-8 flex items-center justify-center rounded-md hover:bg-[var(--bg-hover)] transition-colors"
+          className="w-8 h-8 flex items-center justify-center rounded-md hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
           aria-label="Maximize"
         >
           <Square size={12} style={{ color: "var(--text-dim)" }} />
         </button>
         <button
           onClick={handleClose}
-          className="titlebar-btn w-8 h-8 flex items-center justify-center rounded-md hover:bg-red-500/20 transition-colors group"
+          className="w-8 h-8 flex items-center justify-center rounded-md hover:bg-red-500/20 transition-colors group cursor-pointer"
           aria-label="Close"
         >
           <X size={14} className="group-hover:text-[var(--danger)]" style={{ color: "var(--text-dim)" }} />
