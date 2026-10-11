@@ -11,7 +11,7 @@ import { useState, useEffect, useCallback, useRef } from "react";
 import { useNavigate } from "react-router-dom";
 import { motion, AnimatePresence } from "framer-motion";
 import { Lock, Shield, KeyRound, Eye, EyeOff, Fingerprint, Delete, ArrowRight, AlertCircle, ShieldAlert } from "lucide-react";
-import { vaultUnlockMaster } from "@/lib/tauri";
+import { vaultUnlockMaster, vaultReset } from "@/lib/tauri";
 import { useVaultStore } from "@/stores/vault";
 
 export function UnlockPage() {
@@ -26,6 +26,8 @@ export function UnlockPage() {
   const [error, setError] = useState<string>("");
   const [shake, setShake] = useState(false);
   const [lockoutSecs, setLockoutSecs] = useState<number>(0);
+  const [showResetModal, setShowResetModal] = useState(false);
+  const [resetting, setResetting] = useState(false);
 
   const masterInputRef = useRef<HTMLInputElement>(null);
 
@@ -69,6 +71,22 @@ export function UnlockPage() {
       setLoading(false);
     }
   }, [masterPassword, setStatus, navigate, triggerShake]);
+
+  // Reset vault handler
+  const handleResetVault = useCallback(async () => {
+    setResetting(true);
+    try {
+      await vaultReset();
+      setStatus("no-vault");
+      navigate("/onboarding");
+    } catch (err: unknown) {
+      const msg = typeof err === "string" ? err : (err as Error)?.message || "Failed to reset vault";
+      triggerShake(msg);
+      setShowResetModal(false);
+    } finally {
+      setResetting(false);
+    }
+  }, [setStatus, navigate, triggerShake]);
 
   // PIN digit press
   const handleDigit = useCallback((d: string) => {
@@ -274,19 +292,29 @@ export function UnlockPage() {
               </button>
             )}
 
-            {/* Switch to Master Password */}
-            <button
-              type="button"
-              onClick={() => {
-                setMode("master");
-                setError("");
-                setTimeout(() => masterInputRef.current?.focus(), 50);
-              }}
-              className="mt-4 text-xs text-[var(--text-dim)] hover:text-[var(--accent)] transition underline underline-offset-4 flex items-center gap-1.5"
-            >
-              <KeyRound className="w-3.5 h-3.5" />
-              <span>Unlock with Master Password</span>
-            </button>
+            {/* Switch to Master Password / Reset */}
+            <div className="flex items-center justify-between w-full mt-4 px-1">
+              <button
+                type="button"
+                onClick={() => {
+                  setMode("master");
+                  setError("");
+                  setTimeout(() => masterInputRef.current?.focus(), 50);
+                }}
+                className="text-xs text-[var(--text-dim)] hover:text-[var(--accent)] transition underline underline-offset-4 flex items-center gap-1.5 cursor-pointer"
+              >
+                <KeyRound className="w-3.5 h-3.5" />
+                <span>Master Password</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setShowResetModal(true)}
+                className="text-xs text-[var(--text-dim)] hover:text-[var(--danger)] transition cursor-pointer"
+              >
+                Forgot PIN?
+              </button>
+            </div>
           </div>
         ) : (
           /* Mode 2: Master Password Form */
@@ -313,7 +341,7 @@ export function UnlockPage() {
                 <button
                   type="button"
                   onClick={() => setShowMaster(!showMaster)}
-                  className="absolute right-3 top-1/2 -translate-y-1/2 text-[var(--text-dim)] hover:text-[var(--text)] transition"
+                  className="absolute right-3 top-1/2 -translate-y-1/2 text-[var(--text-dim)] hover:text-[var(--text)] transition cursor-pointer"
                   aria-label={showMaster ? "Hide password" : "Show password"}
                 >
                   {showMaster ? (
@@ -328,7 +356,7 @@ export function UnlockPage() {
             <button
               type="submit"
               disabled={loading || !masterPassword}
-              className="w-full py-2.5 px-4 rounded-xl font-medium text-sm text-[var(--accent-fg)] bg-[var(--accent)] hover:opacity-90 active:scale-[0.98] transition flex items-center justify-center gap-2 shadow-md disabled:opacity-40"
+              className="w-full py-2.5 px-4 rounded-xl font-medium text-sm text-[var(--accent-fg)] bg-[var(--accent)] hover:opacity-90 active:scale-[0.98] transition flex items-center justify-center gap-2 shadow-md disabled:opacity-40 cursor-pointer"
             >
               {loading ? (
                 <div className="w-4 h-4 border-2 border-current border-t-transparent rounded-full animate-spin" />
@@ -340,7 +368,7 @@ export function UnlockPage() {
               )}
             </button>
 
-            {/* Back to PIN */}
+            {/* Back to PIN / Forgot */}
             <div className="flex justify-between items-center mt-2">
               <button
                 type="button"
@@ -349,21 +377,18 @@ export function UnlockPage() {
                   setError("");
                   setPin("");
                 }}
-                className="text-xs text-[var(--text-dim)] hover:text-[var(--text)] transition flex items-center gap-1"
+                className="text-xs text-[var(--text-dim)] hover:text-[var(--text)] transition flex items-center gap-1 cursor-pointer"
               >
                 <span>← Use PIN</span>
               </button>
 
-              {helloAvailable && (
-                <button
-                  type="button"
-                  onClick={handleHelloUnlock}
-                  className="text-xs text-[var(--accent)] hover:underline flex items-center gap-1"
-                >
-                  <Fingerprint className="w-3.5 h-3.5" />
-                  <span>Windows Hello</span>
-                </button>
-              )}
+              <button
+                type="button"
+                onClick={() => setShowResetModal(true)}
+                className="text-xs text-[var(--text-dim)] hover:text-[var(--danger)] transition cursor-pointer"
+              >
+                Forgot password?
+              </button>
             </div>
           </form>
         )}
@@ -375,6 +400,53 @@ export function UnlockPage() {
             <span>Zero-knowledge · Offline encrypted vault</span>
           </p>
         </div>
+
+        {/* Reset Confirmation Modal */}
+        <AnimatePresence>
+          {showResetModal && (
+            <motion.div
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm"
+            >
+              <motion.div
+                initial={{ scale: 0.95, opacity: 0 }}
+                animate={{ scale: 1, opacity: 1 }}
+                exit={{ scale: 0.95, opacity: 0 }}
+                className="glass-card max-w-sm w-full p-6 rounded-2xl border border-[var(--border)] shadow-2xl flex flex-col gap-4 text-center"
+              >
+                <div className="w-12 h-12 rounded-full bg-red-500/15 border border-red-500/30 text-[var(--danger)] flex items-center justify-center mx-auto">
+                  <ShieldAlert className="w-6 h-6" />
+                </div>
+                <div>
+                  <h3 className="text-base font-bold text-[var(--text)]">Reset Local Vault?</h3>
+                  <p className="text-xs text-[var(--text-dim)] mt-2 leading-relaxed">
+                    Because HuskBox uses zero-knowledge encryption, forgotten passwords cannot be recovered without your Recovery Key. Resetting will permanently erase the current local vault and return you to setup.
+                  </p>
+                </div>
+                <div className="flex gap-2.5 mt-2">
+                  <button
+                    type="button"
+                    onClick={() => setShowResetModal(false)}
+                    disabled={resetting}
+                    className="hb-btn hb-btn-secondary flex-1 py-2 text-xs cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleResetVault}
+                    disabled={resetting}
+                    className="hb-btn hb-btn-danger flex-1 py-2 text-xs font-semibold cursor-pointer"
+                  >
+                    {resetting ? "Resetting…" : "Reset & Start Over"}
+                  </button>
+                </div>
+              </motion.div>
+            </motion.div>
+          )}
+        </AnimatePresence>
       </motion.div>
     </div>
   );

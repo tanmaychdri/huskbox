@@ -55,6 +55,7 @@ pub fn run() {
             commands::vault_create,
             commands::vault_unlock_master,
             commands::vault_lock,
+            commands::vault_reset,
             // Auth
             commands::auth_check_hello_available,
             // Entries

@@ -174,6 +174,18 @@ pub fn vault_lock(state: State<AppState>) {
     tracing::info!("Vault locked");
 }
 
+/// Reset and wipe vault from disk (returns app to onboarding state).
+#[tauri::command]
+pub fn vault_reset(state: State<AppState>) -> Result<(), String> {
+    state.vault.lock();
+    state.session.lock();
+    let _ = std::fs::remove_file(state.data_dir.join("vault.db"));
+    let _ = std::fs::remove_file(state.data_dir.join("keys.json"));
+    let _ = std::fs::remove_file(state.data_dir.join("settings.json"));
+    tracing::info!("Vault reset and wiped from disk");
+    Ok(())
+}
+
 // ── Auth commands ─────────────────────────────────────────────────────────────
 
 /// Check if Windows Hello is available on this machine.

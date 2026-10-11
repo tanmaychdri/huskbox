@@ -70,6 +70,7 @@ export const vaultUnlockMaster = (masterPassword: string) =>
   invoke<void>("vault_unlock_master", { masterPassword });
 
 export const vaultLock = () => invoke<void>("vault_lock");
+export const vaultReset = () => invoke<void>("vault_reset");
 
 // ── Auth ───────────────────────────────────────────────────────────────────────
 
