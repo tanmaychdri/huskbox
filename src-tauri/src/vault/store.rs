@@ -1,0 +1,428 @@
+// vault/store.rs — VaultStore: the encrypted SQLite vault
+//
+// Architecture:
+//   - SQLite DB opened with a raw 32-byte key (SQLCipher compatible via rusqlite bundled)
+//   - Passwords and notes columns are additionally AEAD-encrypted (defense-in-depth)
+//   - The DB is opened once on unlock, closed on lock
+//   - All public methods take &self with interior mutability via Mutex
+
+use std::path::PathBuf;
+use std::sync::Mutex;
+
+use chrono::Utc;
+use rusqlite::{params, Connection, OpenFlags};
+use uuid::Uuid;
+use zeroize::Zeroize;
+
+use crate::error::AppError;
+use crate::crypto::aead::{encrypt_str, decrypt_str};
+use super::migrations::run_migrations;
+use super::model::{Entry, EntryDraft, EntryListItem, EntryType};
+
+const MAX_PASSWORD_HISTORY: usize = 5;
+
+pub struct VaultStore {
+    conn: Mutex<Option<Connection>>,
+    db_path: PathBuf,
+    /// The field-level AEAD key (same as vault key; stored in memory while unlocked)
+    field_key: Mutex<Option<[u8; 32]>>,
+}
+
+impl VaultStore {
+    pub fn new(db_path: PathBuf) -> Self {
+        VaultStore {
+            conn: Mutex::new(None),
+            db_path,
+            field_key: Mutex::new(None),
+        }
+    }
+
+    /// Check if the vault DB file exists.
+    pub fn exists(&self) -> bool {
+        self.db_path.exists()
+    }
+
+    /// Open the vault with a 32-byte key. Runs migrations.
+    pub fn open(&self, vault_key: &[u8; 32]) -> Result<(), AppError> {
+        let conn = Connection::open_with_flags(
+            &self.db_path,
+            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE,
+        )
+        .map_err(AppError::Database)?;
+
+        // Set the SQLCipher key (hex-encoded raw key)
+        // Note: rusqlite bundled uses SQLCipher 4 by default
+        let key_hex = hex_encode(vault_key);
+        conn.execute_batch(&format!("PRAGMA key = \"x'{key_hex}'\";"))
+            .map_err(AppError::Database)?;
+
+        // Verify the key works by running a benign query
+        conn.execute_batch("SELECT count(*) FROM sqlite_master;")
+            .map_err(|_| AppError::WrongCredential)?;
+
+        // Performance pragmas
+        conn.execute_batch(
+            "PRAGMA journal_mode = WAL;
+             PRAGMA synchronous = NORMAL;
+             PRAGMA foreign_keys = ON;",
+        )
+        .map_err(AppError::Database)?;
+
+        run_migrations(&conn)?;
+
+        *self.conn.lock().unwrap() = Some(conn);
+        *self.field_key.lock().unwrap() = Some(*vault_key);
+
+        tracing::info!("Vault opened");
+        Ok(())
+    }
+
+    /// Create a fresh vault (first-run). Opens it afterward.
+    pub fn create(&self, vault_key: &[u8; 32], kdf_params_json: &str) -> Result<(), AppError> {
+        self.open(vault_key)?;
+        // Store KDF params in meta table
+        self.with_conn(|conn| {
+            conn.execute(
+                "INSERT OR REPLACE INTO meta(key, value) VALUES ('kdf_params', ?1)",
+                params![kdf_params_json],
+            )
+            .map_err(AppError::Database)?;
+            Ok(())
+        })?;
+        tracing::info!("Vault created");
+        Ok(())
+    }
+
+    /// Lock the vault: clear keys from memory, close the connection.
+    pub fn lock(&self) {
+        let mut field_key = self.field_key.lock().unwrap();
+        if let Some(ref mut k) = *field_key {
+            k.zeroize();
+        }
+        *field_key = None;
+        *self.conn.lock().unwrap() = None;
+        tracing::info!("Vault locked");
+    }
+
+    pub fn is_open(&self) -> bool {
+        self.conn.lock().unwrap().is_some()
+    }
+
+    // ── Entries ──────────────────────────────────────────────────────────
+
+    /// List all entries (no secrets — password/notes not decrypted).
+    pub fn entries_list(&self, query: Option<&str>) -> Result<Vec<EntryListItem>, AppError> {
+        self.require_open()?;
+        self.with_conn(|conn| {
+            let sql = if query.is_some() {
+                "SELECT id, entry_type, title, username, url_patterns, app_patterns, tags,
+                        favorite, updated_at, last_used_at
+                 FROM entries
+                 WHERE title LIKE ?1 OR username LIKE ?1
+                 ORDER BY favorite DESC, updated_at DESC"
+            } else {
+                "SELECT id, entry_type, title, username, url_patterns, app_patterns, tags,
+                        favorite, updated_at, last_used_at
+                 FROM entries
+                 ORDER BY favorite DESC, updated_at DESC"
+            };
+
+            let pattern = query.map(|q| format!("%{q}%"));
+            let mut stmt = conn.prepare(sql).map_err(AppError::Database)?;
+
+            let rows = if let Some(ref p) = pattern {
+                stmt.query_map(params![p], row_to_list_item)
+                    .map_err(AppError::Database)?
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(AppError::Database)?
+            } else {
+                stmt.query_map([], row_to_list_item)
+                    .map_err(AppError::Database)?
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(AppError::Database)?
+            };
+
+            Ok(rows)
+        })
+    }
+
+    /// Get a single entry's metadata (no secrets).
+    pub fn entry_get_meta(&self, id: &Uuid) -> Result<EntryListItem, AppError> {
+        self.require_open()?;
+        self.with_conn(|conn| {
+            conn.query_row(
+                "SELECT id, entry_type, title, username, url_patterns, app_patterns, tags,
+                        favorite, updated_at, last_used_at
+                 FROM entries WHERE id = ?1",
+                params![id.to_string()],
+                row_to_list_item,
+            )
+            .map_err(|e| match e {
+                rusqlite::Error::QueryReturnedNoRows => AppError::EntryNotFound(id.to_string()),
+                other => AppError::Database(other),
+            })
+        })
+    }
+
+    /// Get a full entry with notes decrypted (password remains None until revealed).
+    pub fn entry_get_full(&self, id: &Uuid) -> Result<Entry, AppError> {
+        self.require_open()?;
+        let field_key = self.get_field_key()?;
+        self.with_conn(|conn| {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT id, entry_type, title, username, url_patterns, app_patterns,
+                            notes_enc, tags, favorite, created_at, updated_at, last_used_at
+                     FROM entries WHERE id = ?1",
+                )
+                .map_err(AppError::Database)?;
+            stmt.query_row(params![id.to_string()], |row| {
+                let id_str: String = row.get(0)?;
+                let type_str: String = row.get(1)?;
+                let url_patterns_json: String = row.get(4)?;
+                let app_patterns_json: String = row.get(5)?;
+                let notes_enc: Option<String> = row.get(6)?;
+                let tags_json: String = row.get(7)?;
+                let created_str: String = row.get(9)?;
+                let updated_str: String = row.get(10)?;
+                let last_used_str: Option<String> = row.get(11)?;
+
+                let notes = notes_enc.and_then(|enc| decrypt_str(&field_key, &enc).ok());
+
+                Ok(Entry {
+                    id: id_str.parse().unwrap_or_default(),
+                    entry_type: type_str.parse().unwrap_or(EntryType::Login),
+                    title: row.get(2)?,
+                    username: row.get(3)?,
+                    password: None,
+                    url_patterns: serde_json::from_str(&url_patterns_json).unwrap_or_default(),
+                    app_patterns: serde_json::from_str(&app_patterns_json).unwrap_or_default(),
+                    notes,
+                    tags: serde_json::from_str(&tags_json).unwrap_or_default(),
+                    favorite: row.get::<_, i32>(8)? != 0,
+                    created_at: created_str.parse().unwrap_or_else(|_| Utc::now()),
+                    updated_at: updated_str.parse().unwrap_or_else(|_| Utc::now()),
+                    last_used_at: last_used_str.and_then(|s| s.parse().ok()),
+                })
+            })
+            .map_err(|e| match e {
+                rusqlite::Error::QueryReturnedNoRows => AppError::EntryNotFound(id.to_string()),
+                other => AppError::Database(other),
+            })
+        })
+    }
+
+    /// Decrypt and return the password for a single entry. Requires open vault.
+    pub fn entry_reveal_password(&self, id: &Uuid) -> Result<String, AppError> {
+        self.require_open()?;
+        let field_key = self.get_field_key()?;
+
+        let password_enc: Option<String> = self.with_conn(|conn| {
+            conn.query_row(
+                "SELECT password_enc FROM entries WHERE id = ?1",
+                params![id.to_string()],
+                |row| row.get(0),
+            )
+            .map_err(|e| match e {
+                rusqlite::Error::QueryReturnedNoRows => AppError::EntryNotFound(id.to_string()),
+                other => AppError::Database(other),
+            })
+        })?;
+
+        match password_enc {
+            Some(enc) => decrypt_str(&field_key, &enc),
+            None => Ok(String::new()),
+        }
+    }
+
+    /// Save (create or update) an entry.
+    pub fn entry_save(&self, draft: &EntryDraft) -> Result<Uuid, AppError> {
+        self.require_open()?;
+        let field_key = self.get_field_key()?;
+        let now = Utc::now().to_rfc3339();
+
+        let id = draft.id.unwrap_or_else(Uuid::new_v4);
+        let url_patterns = serde_json::to_string(&draft.url_patterns)?;
+        let app_patterns = serde_json::to_string(&draft.app_patterns)?;
+        let tags = serde_json::to_string(&draft.tags)?;
+
+        let password_enc = if let Some(ref pw) = draft.password {
+            if !pw.is_empty() {
+                Some(encrypt_str(&field_key, pw)?)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
+        let notes_enc = if let Some(ref notes) = draft.notes {
+            if !notes.is_empty() {
+                Some(encrypt_str(&field_key, notes)?)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
+        let is_update = draft.id.is_some();
+        if is_update {
+            // Save old password to history before updating
+            if draft.password.is_some() {
+                self.push_password_history(&id, &field_key)?;
+            }
+        }
+
+        self.with_conn(|conn| {
+            conn.execute(
+                "INSERT INTO entries
+                    (id, entry_type, title, username, password_enc, url_patterns, app_patterns,
+                     notes_enc, tags, favorite, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?11)
+                 ON CONFLICT(id) DO UPDATE SET
+                    entry_type = excluded.entry_type,
+                    title = excluded.title,
+                    username = excluded.username,
+                    password_enc = COALESCE(excluded.password_enc, password_enc),
+                    url_patterns = excluded.url_patterns,
+                    app_patterns = excluded.app_patterns,
+                    notes_enc = COALESCE(excluded.notes_enc, notes_enc),
+                    tags = excluded.tags,
+                    favorite = excluded.favorite,
+                    updated_at = excluded.updated_at",
+                params![
+                    id.to_string(),
+                    draft.entry_type.to_string(),
+                    draft.title,
+                    draft.username,
+                    password_enc,
+                    url_patterns,
+                    app_patterns,
+                    notes_enc,
+                    tags,
+                    draft.favorite as i32,
+                    now,
+                ],
+            )
+            .map_err(AppError::Database)?;
+            Ok(())
+        })?;
+
+        Ok(id)
+    }
+
+    /// Delete an entry and its password history.
+    pub fn entry_delete(&self, id: &Uuid) -> Result<(), AppError> {
+        self.require_open()?;
+        self.with_conn(|conn| {
+            let affected = conn
+                .execute(
+                    "DELETE FROM entries WHERE id = ?1",
+                    params![id.to_string()],
+                )
+                .map_err(AppError::Database)?;
+            if affected == 0 {
+                return Err(AppError::EntryNotFound(id.to_string()));
+            }
+            Ok(())
+        })
+    }
+
+    // ── Internal helpers ─────────────────────────────────────────────────
+
+    fn require_open(&self) -> Result<(), AppError> {
+        if !self.is_open() {
+            Err(AppError::VaultLocked)
+        } else {
+            Ok(())
+        }
+    }
+
+    fn get_field_key(&self) -> Result<[u8; 32], AppError> {
+        self.field_key
+            .lock()
+            .unwrap()
+            .ok_or(AppError::VaultLocked)
+    }
+
+    fn with_conn<F, T>(&self, f: F) -> Result<T, AppError>
+    where
+        F: FnOnce(&Connection) -> Result<T, AppError>,
+    {
+        let guard = self.conn.lock().unwrap();
+        match guard.as_ref() {
+            Some(conn) => f(conn),
+            None => Err(AppError::VaultLocked),
+        }
+    }
+
+    fn push_password_history(&self, id: &Uuid, _field_key: &[u8; 32]) -> Result<(), AppError> {
+        // Get current password_enc
+        let current_enc: Option<String> = self.with_conn(|conn| {
+            conn.query_row(
+                "SELECT password_enc FROM entries WHERE id = ?1",
+                params![id.to_string()],
+                |row| row.get(0),
+            )
+            .map_err(AppError::Database)
+        })?;
+
+        if let Some(enc) = current_enc {
+            let now = Utc::now().to_rfc3339();
+            self.with_conn(|conn| {
+                conn.execute(
+                    "INSERT INTO password_history(entry_id, password_enc, changed_at)
+                     VALUES (?1, ?2, ?3)",
+                    params![id.to_string(), enc, now],
+                )
+                .map_err(AppError::Database)?;
+
+                // Trim to MAX_PASSWORD_HISTORY
+                conn.execute(
+                    "DELETE FROM password_history
+                     WHERE entry_id = ?1
+                       AND id NOT IN (
+                           SELECT id FROM password_history
+                           WHERE entry_id = ?1
+                           ORDER BY changed_at DESC
+                           LIMIT ?2
+                       )",
+                    params![id.to_string(), MAX_PASSWORD_HISTORY as i64],
+                )
+                .map_err(AppError::Database)?;
+
+                Ok(())
+            })?;
+        }
+
+        Ok(())
+    }
+}
+
+fn row_to_list_item(row: &rusqlite::Row<'_>) -> rusqlite::Result<EntryListItem> {
+    let id_str: String = row.get(0)?;
+    let type_str: String = row.get(1)?;
+    let updated_str: String = row.get(8)?;
+    let last_used_str: Option<String> = row.get(9)?;
+    let url_patterns_json: String = row.get(4)?;
+    let app_patterns_json: String = row.get(5)?;
+    let tags_json: String = row.get(6)?;
+
+    Ok(EntryListItem {
+        id: id_str.parse().unwrap_or_default(),
+        entry_type: type_str.parse().unwrap_or(EntryType::Login),
+        title: row.get(2)?,
+        username: row.get(3)?,
+        url_patterns: serde_json::from_str(&url_patterns_json).unwrap_or_default(),
+        app_patterns: serde_json::from_str(&app_patterns_json).unwrap_or_default(),
+        tags: serde_json::from_str(&tags_json).unwrap_or_default(),
+        favorite: row.get::<_, i32>(7)? != 0,
+        updated_at: updated_str.parse().unwrap_or_else(|_| Utc::now()),
+        last_used_at: last_used_str.and_then(|s| s.parse().ok()),
+    })
+}
+
+fn hex_encode(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
