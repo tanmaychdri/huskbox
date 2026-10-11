@@ -23,6 +23,8 @@ use crate::auth::session::UnlockMethod;
 use crate::settings::{AppSettings, SettingsStore};
 use crate::crypto::aead::EncryptedBlob;
 
+use crate::auth::PinAuth;
+
 // ── App state ────────────────────────────────────────────────────────────────
 
 /// Managed state injected into all commands via Tauri's State system.
@@ -30,6 +32,7 @@ pub struct AppState {
     pub vault: VaultStore,
     pub session: SessionState,
     pub hello: HelloAuth,
+    pub pin_auth: PinAuth,
     pub settings: SettingsStore,
     /// Wrapped vault key for master-password unlock (stored in keys.json in production)
     pub master_wrapped_key: Mutex<Option<EncryptedBlob>>,
@@ -45,6 +48,7 @@ impl AppState {
             vault: VaultStore::new(vault_path),
             session: SessionState::new(),
             hello: HelloAuth::new(),
+            pin_auth: PinAuth::new(),
             settings: SettingsStore::new(settings_path),
             master_wrapped_key: Mutex::new(None),
             master_kdf_params: Mutex::new(None),
@@ -67,13 +71,32 @@ impl AppState {
             .map_err(|_| AppError::VaultNotFound)?;
         serde_json::from_str(&content).map_err(AppError::Serialization)
     }
+
+    pub fn get_or_create_device_secret(&self) -> Result<[u8; 32], AppError> {
+        let path = self.data_dir.join("device_secret.bin");
+        if path.exists() {
+            let bytes = std::fs::read(&path)?;
+            if bytes.len() == 32 {
+                let mut secret = [0u8; 32];
+                secret.copy_from_slice(&bytes);
+                return Ok(secret);
+            }
+        }
+        let secret = crate::crypto::rng::random_key_256()?;
+        std::fs::write(&path, &secret)?;
+        Ok(secret)
+    }
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
-struct KeysFile {
-    master_kdf_params: KdfParams,
-    master_wrapped_vault_key: EncryptedBlob,
-    recovery_wrapped_vault_key: EncryptedBlob,
+pub struct KeysFile {
+    pub master_kdf_params: KdfParams,
+    pub master_wrapped_vault_key: EncryptedBlob,
+    pub recovery_wrapped_vault_key: EncryptedBlob,
+    #[serde(default)]
+    pub pin_kdf_params: Option<KdfParams>,
+    #[serde(default)]
+    pub pin_wrapped_vault_key: Option<EncryptedBlob>,
 }
 
 // ── Vault lifecycle commands ─────────────────────────────────────────────────
@@ -84,24 +107,37 @@ pub fn vault_exists(state: State<AppState>) -> bool {
     state.vault.exists()
 }
 
+/// Check if vault has a PIN configured.
+#[tauri::command]
+pub fn vault_has_pin(state: State<AppState>) -> bool {
+    if let Ok(keys) = state.load_keys() {
+        keys.pin_wrapped_vault_key.is_some()
+    } else {
+        false
+    }
+}
+
 #[derive(serde::Serialize)]
 pub struct VaultCreateResult {
     /// Recovery key as display string (Base32 groups). Shown once, never stored.
     pub recovery_key_display: String,
 }
 
-/// Create a new vault with master password.
+/// Create a new vault with master password and optional PIN.
 /// Returns the recovery key display string — show it once, then discard.
 #[tauri::command]
 pub async fn vault_create(
     master_password: String,
+    pin: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<VaultCreateResult, String> {
+    use zeroize::Zeroize;
+    use crate::crypto::keywrap::derive_pin_wrapping_key;
+
     // Benchmark and create KDF params
     let kdf_params = KdfParams::benchmarked().map_err(|e| e.to_string())?;
 
     // Derive master key
-    use zeroize::Zeroize;
     let mut master_key = derive_key_from_password(master_password.as_bytes(), &kdf_params)
         .map_err(|e| e.to_string())?;
 
@@ -119,11 +155,39 @@ pub async fn vault_create(
         .map_err(|e| e.to_string())?;
     let recovery_display = recovery_key_display(&recovery_key);
 
+    // If PIN is provided, wrap vault key with PIN + device secret
+    let (pin_kdf, pin_wrapped) = if let Some(ref p) = pin {
+        if p.len() >= 4 {
+            let pin_params = KdfParams {
+                m_cost: 32 * 1024,
+                t_cost: 2,
+                p_cost: 2,
+                salt: crate::crypto::rng::random_bytes(16).map_err(|e| e.to_string())?,
+            };
+            let mut pin_derived = derive_key_from_password(p.as_bytes(), &pin_params)
+                .map_err(|e| e.to_string())?;
+            let mut device_secret = state.get_or_create_device_secret().map_err(|e| e.to_string())?;
+            let pin_wrap_key = derive_pin_wrapping_key(&pin_derived, &device_secret)
+                .map_err(|e| e.to_string())?;
+            pin_derived.zeroize();
+            device_secret.zeroize();
+
+            let wrapped = wrap_key(&vault_key, &pin_wrap_key).map_err(|e| e.to_string())?;
+            (Some(pin_params), Some(wrapped))
+        } else {
+            (None, None)
+        }
+    } else {
+        (None, None)
+    };
+
     // Save keys.json
     let keys_file = KeysFile {
         master_kdf_params: kdf_params.clone(),
         master_wrapped_vault_key: master_wrapped,
         recovery_wrapped_vault_key: recovery_wrapped,
+        pin_kdf_params: pin_kdf,
+        pin_wrapped_vault_key: pin_wrapped,
     };
     state.save_keys(&keys_file).map_err(|e| e.to_string())?;
 
@@ -163,6 +227,85 @@ pub async fn vault_unlock_master(
     state.session.set_unlocked(vault_key, UnlockMethod::MasterPassword);
 
     tracing::info!("Vault unlocked with master password");
+    Ok(())
+}
+
+/// Unlock vault with PIN + device secret.
+#[tauri::command]
+pub async fn vault_unlock_pin(
+    pin: String,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    use zeroize::Zeroize;
+
+    let keys = state.load_keys().map_err(|e| e.to_string())?;
+
+    let pin_kdf_params = keys
+        .pin_kdf_params
+        .as_ref()
+        .ok_or_else(|| "PIN unlock is not configured for this vault. Please unlock with your Master Password.".to_string())?;
+
+    let pin_wrapped_vault_key = keys
+        .pin_wrapped_vault_key
+        .as_ref()
+        .ok_or_else(|| "PIN unlock is not configured for this vault. Please unlock with your Master Password.".to_string())?;
+
+    let mut device_secret = state.get_or_create_device_secret().map_err(|e| e.to_string())?;
+
+    let vault_key = state
+        .pin_auth
+        .verify(
+            &pin,
+            pin_kdf_params,
+            &device_secret,
+            pin_wrapped_vault_key,
+        )
+        .map_err(|e| e.to_string())?;
+
+    device_secret.zeroize();
+
+    state.vault.open(&vault_key).map_err(|e| e.to_string())?;
+    state.session.set_unlocked(vault_key, UnlockMethod::Pin);
+
+    tracing::info!("Vault unlocked with PIN");
+    Ok(())
+}
+
+/// Set or update the PIN for the currently unlocked vault.
+#[tauri::command]
+pub fn vault_set_pin(pin: String, state: State<AppState>) -> Result<(), String> {
+    use zeroize::Zeroize;
+    use crate::crypto::keywrap::{derive_pin_wrapping_key, wrap_key};
+
+    if pin.len() < 4 {
+        return Err("PIN must be at least 4 digits".to_string());
+    }
+
+    let mut vault_key = state.session.get_vault_key().map_err(|e| e.to_string())?;
+
+    let pin_params = KdfParams {
+        m_cost: 32 * 1024,
+        t_cost: 2,
+        p_cost: 2,
+        salt: crate::crypto::rng::random_bytes(16).map_err(|e| e.to_string())?,
+    };
+    let mut pin_derived = derive_key_from_password(pin.as_bytes(), &pin_params)
+        .map_err(|e| e.to_string())?;
+    let mut device_secret = state.get_or_create_device_secret().map_err(|e| e.to_string())?;
+    let pin_wrap_key = derive_pin_wrapping_key(&pin_derived, &device_secret)
+        .map_err(|e| e.to_string())?;
+    pin_derived.zeroize();
+    device_secret.zeroize();
+
+    let wrapped = wrap_key(&vault_key, &pin_wrap_key).map_err(|e| e.to_string())?;
+    vault_key.zeroize();
+
+    let mut keys = state.load_keys().map_err(|e| e.to_string())?;
+    keys.pin_kdf_params = Some(pin_params);
+    keys.pin_wrapped_vault_key = Some(wrapped);
+    state.save_keys(&keys).map_err(|e| e.to_string())?;
+
+    tracing::info!("PIN updated successfully for vault");
     Ok(())
 }
 

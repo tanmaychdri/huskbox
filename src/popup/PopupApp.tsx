@@ -150,8 +150,8 @@ export function PopupApp() {
   const targetLabel = context?.domain_hint
     ? context.domain_hint.toUpperCase()
     : context?.process_name
-    ? context.process_name.replace(".exe", "")
-    : "Login Form";
+      ? context.process_name.replace(".exe", "")
+      : "Login Form";
 
   return (
     <motion.div
@@ -224,11 +224,10 @@ export function PopupApp() {
                 <div
                   key={item.id}
                   onClick={() => handleFill(item)}
-                  className={`flex items-center justify-between p-1.5 px-2 rounded-xl cursor-pointer transition ${
-                    selectedIdx === idx
+                  className={`flex items-center justify-between p-1.5 px-2 rounded-xl cursor-pointer transition ${selectedIdx === idx
                       ? "bg-[var(--accent)]/15 border border-[var(--accent)]/30"
                       : "hover:bg-[var(--bg-hover)] border border-transparent"
-                  }`}
+                    }`}
                 >
                   <div className="flex items-center gap-2 overflow-hidden">
                     <LetterAvatar title={item.title} size="sm" />
@@ -266,14 +265,14 @@ export function PopupApp() {
                 No saved login found for {targetLabel}
               </div>
               <div className="relative w-full">
-                <Search size={12} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-[var(--text-dim)]" />
+                <Search size={12} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-[var(--text-dim)] pointer-events-none" />
                 <input
                   ref={searchInputRef}
                   type="text"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="Search vault…"
-                  className="w-full pl-7 pr-3 py-1 rounded-lg bg-[var(--bg)] border border-[var(--border)] text-xs text-[var(--text)] placeholder-[var(--text-dim)] focus:outline-none focus:border-[var(--accent)]"
+                  placeholder="Search"
+                  className="w-full pl-8 pr-3 py-1 rounded-lg bg-[var(--bg)] border border-[var(--border)] text-xs text-[var(--text)] placeholder-[var(--text-dim)] focus:outline-none focus:border-[var(--accent)]"
                 />
               </div>
             </motion.div>

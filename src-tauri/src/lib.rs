@@ -58,8 +58,11 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             // Vault lifecycle
             commands::vault_exists,
+            commands::vault_has_pin,
             commands::vault_create,
             commands::vault_unlock_master,
+            commands::vault_unlock_pin,
+            commands::vault_set_pin,
             commands::vault_lock,
             commands::vault_reset,
             // Auth

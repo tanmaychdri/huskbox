@@ -11,7 +11,7 @@ import { useState, useEffect, useCallback, useRef } from "react";
 import { useNavigate } from "react-router-dom";
 import { motion, AnimatePresence } from "framer-motion";
 import { Lock, Shield, KeyRound, Eye, EyeOff, Fingerprint, Delete, ArrowRight, AlertCircle, ShieldAlert } from "lucide-react";
-import { vaultUnlockMaster, vaultReset } from "@/lib/tauri";
+import { vaultUnlockMaster, vaultUnlockPin, vaultHasPin, vaultReset } from "@/lib/tauri";
 import { useVaultStore } from "@/stores/vault";
 
 export function UnlockPage() {
@@ -19,6 +19,7 @@ export function UnlockPage() {
   const { setStatus, helloAvailable } = useVaultStore();
 
   const [mode, setMode] = useState<"pin" | "master">("pin");
+  const [hasPin, setHasPin] = useState<boolean | null>(null);
   const [pin, setPin] = useState<string>("");
   const [masterPassword, setMasterPassword] = useState("");
   const [showMaster, setShowMaster] = useState(false);
@@ -30,6 +31,21 @@ export function UnlockPage() {
   const [resetting, setResetting] = useState(false);
 
   const masterInputRef = useRef<HTMLInputElement>(null);
+
+  // Check if PIN is configured for this vault on mount
+  useEffect(() => {
+    vaultHasPin()
+      .then((configured) => {
+        setHasPin(configured);
+        if (!configured) {
+          setMode("master");
+        }
+      })
+      .catch(() => {
+        setHasPin(false);
+        setMode("master");
+      });
+  }, []);
 
   // Trigger shake animation
   const triggerShake = useCallback((msg: string) => {
@@ -131,19 +147,44 @@ export function UnlockPage() {
   // Auto-submit PIN when 6 digits are reached
   useEffect(() => {
     if (pin.length === 6 && mode === "pin") {
-      // In M2/M3, until PIN DPAPI key is wired to storage, if PIN fails or user hasn't set DPAPI wrap,
-      // prompt to use master password or attempt unlock.
-      // Let's attempt unlock or show quick notification
-      setLoading(true);
-      setTimeout(() => {
-        setLoading(false);
-        // Note: Full PIN wrap is verified in M4; currently fallback to master if PIN keywrap not found
-        triggerShake("Use your Master Password to unlock your vault.");
-        setMode("master");
-        setPin("");
-      }, 300);
+      let cancelled = false;
+      const submitPin = async () => {
+        setLoading(true);
+        setError("");
+        try {
+          await vaultUnlockPin(pin);
+          if (!cancelled) {
+            setStatus("unlocked");
+            navigate("/vault");
+          }
+        } catch (err: unknown) {
+          if (!cancelled) {
+            const msg = typeof err === "string" ? err : (err as Error)?.message || "Incorrect PIN";
+            const match = msg.match(/(\d+)\s+seconds/);
+            if (match) {
+              setLockoutSecs(parseInt(match[1], 10));
+            }
+            if (msg.includes("master password") || msg.includes("Master Password")) {
+              triggerShake("Too many attempts. Unlock with Master Password.");
+              setMode("master");
+            } else if (msg.includes("not configured")) {
+              triggerShake("No PIN configured. Unlock with Master Password.");
+              setMode("master");
+            } else {
+              triggerShake(msg);
+            }
+            setPin("");
+          }
+        } finally {
+          if (!cancelled) setLoading(false);
+        }
+      };
+      submitPin();
+      return () => {
+        cancelled = true;
+      };
     }
-  }, [pin, mode, triggerShake]);
+  }, [pin, mode, triggerShake, setStatus, navigate]);
 
   // Hello unlock handler (M4 preview stub)
   const handleHelloUnlock = async () => {
@@ -370,17 +411,23 @@ export function UnlockPage() {
 
             {/* Back to PIN / Forgot */}
             <div className="flex justify-between items-center mt-2">
-              <button
-                type="button"
-                onClick={() => {
-                  setMode("pin");
-                  setError("");
-                  setPin("");
-                }}
-                className="text-xs text-[var(--text-dim)] hover:text-[var(--text)] transition flex items-center gap-1 cursor-pointer"
-              >
-                <span>← Use PIN</span>
-              </button>
+              {hasPin !== false ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMode("pin");
+                    setError("");
+                    setPin("");
+                  }}
+                  className="text-xs text-[var(--text-dim)] hover:text-[var(--text)] transition flex items-center gap-1 cursor-pointer"
+                >
+                  <span>← Use PIN</span>
+                </button>
+              ) : (
+                <span className="text-[11px] text-[var(--text-dim)]/70">
+                  PIN not set
+                </span>
+              )}
 
               <button
                 type="button"

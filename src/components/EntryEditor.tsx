@@ -1,11 +1,12 @@
 // components/EntryEditor.tsx — Slide-over or modal form to create/edit an entry
 // UI_DESIGN.md: slide-over panel, inline generator button, URL/app patterns as chips, letter avatar
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useMemo, useRef } from "react";
 import { motion, AnimatePresence } from "framer-motion";
-import { X, Save, Eye, EyeOff, Dna, Star, Plus, Globe, AppWindow, Tag, FileText } from "lucide-react";
+import { X, Save, Eye, EyeOff, Dna, Star, Plus, Globe, AppWindow, Tag, FileText, Sparkles, ChevronDown, Check, Search } from "lucide-react";
 import { LetterAvatar } from "./LetterAvatar";
 import { GeneratorModal } from "./GeneratorModal";
+import { SERVICE_PRESETS, type ServicePreset } from "@/lib/presets";
 import type { EntryDraft, Entry } from "@/lib/tauri";
 
 interface EntryEditorProps {
@@ -33,6 +34,12 @@ export function EntryEditor({ isOpen, initialEntry, onClose, onSave }: EntryEdit
   const [saving, setSaving] = useState(false);
   const [generatorOpen, setGeneratorOpen] = useState(false);
 
+  // Company Presets state
+  const [selectedPreset, setSelectedPreset] = useState<ServicePreset | null>(null);
+  const [showAllPresetsModal, setShowAllPresetsModal] = useState(false);
+  const [presetSearch, setPresetSearch] = useState("");
+  const usernameInputRef = useRef<HTMLInputElement>(null);
+
   // Sync state when editing or opening
   useEffect(() => {
     if (initialEntry) {
@@ -45,6 +52,7 @@ export function EntryEditor({ isOpen, initialEntry, onClose, onSave }: EntryEdit
       setNotes(initialEntry.notes || "");
       setTags(initialEntry.tags || []);
       setFavorite(initialEntry.favorite || false);
+      setSelectedPreset(null);
     } else {
       setEntryType("login");
       setTitle("");
@@ -55,12 +63,57 @@ export function EntryEditor({ isOpen, initialEntry, onClose, onSave }: EntryEdit
       setNotes("");
       setTags([]);
       setFavorite(false);
+      setSelectedPreset(null);
     }
     setUrlInput("");
     setAppInput("");
     setTagInput("");
     setShowPassword(false);
+    setShowAllPresetsModal(false);
+    setPresetSearch("");
   }, [initialEntry, isOpen]);
+
+  const applyPreset = (preset: ServicePreset) => {
+    setSelectedPreset(preset);
+    setTitle(preset.name);
+    setEntryType("login");
+
+    // Merge URLs without duplicates
+    setUrls((prev) => {
+      const merged = [...preset.urls, ...prev.filter((u) => !preset.urls.includes(u))];
+      return merged;
+    });
+
+    // Merge Apps without duplicates
+    setApps((prev) => {
+      const merged = [...preset.apps, ...prev.filter((a) => !preset.apps.includes(a))];
+      return merged;
+    });
+
+    // Merge Tags without duplicates
+    setTags((prev) => {
+      const merged = [...preset.tags, ...prev.filter((t) => !preset.tags.includes(t))];
+      return merged;
+    });
+
+    setShowAllPresetsModal(false);
+
+    // Auto focus username field
+    setTimeout(() => {
+      usernameInputRef.current?.focus();
+    }, 50);
+  };
+
+  const filteredPresets = useMemo(() => {
+    const q = presetSearch.trim().toLowerCase();
+    if (!q) return SERVICE_PRESETS;
+    return SERVICE_PRESETS.filter(
+      (p) =>
+        p.name.toLowerCase().includes(q) ||
+        p.category.toLowerCase().includes(q) ||
+        p.tags.some((t) => t.toLowerCase().includes(q))
+    );
+  }, [presetSearch]);
 
   const handleAddUrl = () => {
     const val = urlInput.trim();
@@ -118,34 +171,34 @@ export function EntryEditor({ isOpen, initialEntry, onClose, onSave }: EntryEdit
     <>
       <AnimatePresence>
         {isOpen && (
-          <div className="fixed inset-0 z-40 flex justify-end">
+          <div className="fixed inset-0 z-40 flex items-center justify-center p-4 sm:p-6">
             {/* Backdrop */}
             <motion.div
-              className="fixed inset-0 bg-black/50 backdrop-blur-sm"
+              className="fixed inset-0 bg-black/65 backdrop-blur-md"
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
               exit={{ opacity: 0 }}
               onClick={onClose}
             />
 
-            {/* Slide-over panel */}
+            {/* Centered Modal Card */}
             <motion.div
-              initial={{ x: "100%" }}
-              animate={{ x: 0 }}
-              exit={{ x: "100%" }}
-              transition={{ type: "spring", damping: 30, stiffness: 300 }}
-              className="w-full max-w-lg h-full glass-card border-l border-[var(--border)] shadow-2xl relative z-10 flex flex-col bg-[var(--bg-elev)] text-[var(--text)] overflow-hidden"
+              initial={{ opacity: 0, scale: 0.95, y: 14 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.95, y: 14 }}
+              transition={{ duration: 0.2, ease: "easeOut" }}
+              className="w-full max-w-2xl max-h-[90vh] glass-card border border-[var(--border)] rounded-3xl shadow-2xl relative z-10 flex flex-col bg-[var(--bg-elev)] text-[var(--text)] overflow-hidden"
             >
               {/* Header */}
-              <div className="flex items-center justify-between px-6 py-4 border-b border-[var(--border)] shrink-0">
+              <div className="flex items-center justify-between px-6 py-4.5 border-b border-[var(--border)] shrink-0 bg-[var(--bg)]/40">
                 <div className="flex items-center gap-3">
                   <LetterAvatar title={title || "New"} size="md" />
                   <div>
-                    <h2 className="text-base font-semibold leading-tight">
-                      {initialEntry ? "Edit Item" : "New Item"}
+                    <h2 className="text-base font-bold leading-tight">
+                      {initialEntry ? "Edit Vault Item" : "New Vault Item"}
                     </h2>
                     <p className="text-xs text-[var(--text-dim)]">
-                      {initialEntry ? "Update vault item details" : "Add credentials to your vault"}
+                      {initialEntry ? "Update encrypted item details" : "Add credentials to your offline encrypted vault"}
                     </p>
                   </div>
                 </div>
@@ -154,8 +207,8 @@ export function EntryEditor({ isOpen, initialEntry, onClose, onSave }: EntryEdit
                   <button
                     type="button"
                     onClick={() => setFavorite(!favorite)}
-                    className={`p-2 rounded-xl transition ${
-                      favorite ? "text-[var(--warning)] bg-[var(--warning)]/10" : "text-[var(--text-dim)] hover:bg-[var(--bg-hover)]"
+                    className={`p-2 rounded-xl transition cursor-pointer ${
+                      favorite ? "text-[var(--warning)] bg-[var(--warning)]/15 border border-[var(--warning)]/30" : "text-[var(--text-dim)] hover:bg-[var(--bg-hover)]"
                     }`}
                     title={favorite ? "Favorited" : "Add to favorites"}
                   >
@@ -164,7 +217,8 @@ export function EntryEditor({ isOpen, initialEntry, onClose, onSave }: EntryEdit
                   <button
                     type="button"
                     onClick={onClose}
-                    className="p-2 rounded-xl text-[var(--text-dim)] hover:text-[var(--text)] hover:bg-[var(--bg-hover)] transition"
+                    className="p-2 rounded-xl text-[var(--text-dim)] hover:text-[var(--text)] hover:bg-[var(--bg-hover)] transition cursor-pointer"
+                    aria-label="Close"
                   >
                     <X className="w-4 h-4" />
                   </button>
@@ -191,32 +245,96 @@ export function EntryEditor({ isOpen, initialEntry, onClose, onSave }: EntryEdit
                   ))}
                 </div>
 
-                {/* Title */}
-                <div className="flex flex-col gap-1.5">
-                  <label className="text-xs font-medium text-[var(--text-dim)]">Title *</label>
-                  <input
-                    type="text"
-                    required
-                    value={title}
-                    onChange={(e) => setTitle(e.target.value)}
-                    placeholder="e.g. GitHub, Google, Amazon..."
-                    className="px-3.5 py-2 rounded-xl bg-[var(--bg)] border border-[var(--border)] text-sm focus:outline-none focus:border-[var(--accent)]"
-                  />
-                </div>
+                {/* Popular Company Presets */}
+                {entryType === "login" && (
+                  <div className="flex flex-col gap-2 p-3 rounded-2xl bg-[var(--bg)] border border-[var(--border)]">
+                    <div className="flex items-center justify-between">
+                      <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--text)]">
+                        <Sparkles className="w-3.5 h-3.5 text-[var(--accent)]" />
+                        <span>Company Presets</span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setShowAllPresetsModal(true)}
+                        className="text-[11px] text-[var(--accent)] hover:underline font-medium flex items-center gap-1 cursor-pointer"
+                      >
+                        <span>All Presets ({SERVICE_PRESETS.length})</span>
+                        <ChevronDown className="w-3 h-3" />
+                      </button>
+                    </div>
 
-                {/* Username */}
-                {entryType !== "secure_note" && (
-                  <div className="flex flex-col gap-1.5">
-                    <label className="text-xs font-medium text-[var(--text-dim)]">Username / Email</label>
-                    <input
-                      type="text"
-                      value={username}
-                      onChange={(e) => setUsername(e.target.value)}
-                      placeholder="user@example.com"
-                      className="px-3.5 py-2 rounded-xl bg-[var(--bg)] border border-[var(--border)] text-sm focus:outline-none focus:border-[var(--accent)]"
-                    />
+                    {/* Quick popular chips */}
+                    <div className="flex items-center gap-1.5 overflow-x-auto pb-1 no-scrollbar pt-1">
+                      {SERVICE_PRESETS.slice(0, 8).map((preset) => {
+                        const isSelected = selectedPreset?.id === preset.id;
+                        return (
+                          <button
+                            key={preset.id}
+                            type="button"
+                            onClick={() => applyPreset(preset)}
+                            className={`flex items-center gap-1.5 px-2.5 py-1 rounded-xl text-xs font-medium whitespace-nowrap transition cursor-pointer shrink-0 border ${
+                              isSelected
+                                ? "bg-[var(--accent)]/15 border-[var(--accent)] text-[var(--text)] shadow-sm"
+                                : "bg-[var(--bg-elev)] border-[var(--border)] hover:bg-[var(--bg-hover)] text-[var(--text-dim)] hover:text-[var(--text)]"
+                            }`}
+                          >
+                            <span
+                              className="w-2 h-2 rounded-full shrink-0"
+                              style={{ backgroundColor: preset.brandColor }}
+                            />
+                            <span>{preset.name}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    {/* If a preset was applied */}
+                    {selectedPreset && (
+                      <div className="flex items-center justify-between pt-1 border-t border-[var(--border)]/40 text-[10px] text-[var(--success)]">
+                        <span className="flex items-center gap-1">
+                          <Check className="w-3 h-3" />
+                          <span>Auto-filled URLs & desktop apps for {selectedPreset.name}</span>
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setSelectedPreset(null)}
+                          className="text-[var(--text-dim)] hover:text-[var(--text)] underline cursor-pointer"
+                        >
+                          Clear preset
+                        </button>
+                      </div>
+                    )}
                   </div>
                 )}
+
+                {/* Title & Username (2-column grid for balanced centered modal) */}
+                <div className={`grid gap-4 ${entryType !== "secure_note" ? "grid-cols-1 sm:grid-cols-2" : "grid-cols-1"}`}>
+                  <div className="flex flex-col gap-1.5">
+                    <label className="text-xs font-medium text-[var(--text-dim)]">Title *</label>
+                    <input
+                      type="text"
+                      required
+                      value={title}
+                      onChange={(e) => setTitle(e.target.value)}
+                      placeholder="e.g. GitHub, Google, Amazon..."
+                      className="px-3.5 py-2.5 rounded-xl bg-[var(--bg)] border border-[var(--border)] text-sm focus:outline-none focus:border-[var(--accent)] transition"
+                    />
+                  </div>
+
+                  {entryType !== "secure_note" && (
+                    <div className="flex flex-col gap-1.5">
+                      <label className="text-xs font-medium text-[var(--text-dim)]">Username / Email</label>
+                      <input
+                        ref={usernameInputRef}
+                        type="text"
+                        value={username}
+                        onChange={(e) => setUsername(e.target.value)}
+                        placeholder={selectedPreset?.placeholderUsername || "user@example.com"}
+                        className="px-3.5 py-2.5 rounded-xl bg-[var(--bg)] border border-[var(--border)] text-sm focus:outline-none focus:border-[var(--accent)] transition"
+                      />
+                    </div>
+                  )}
+                </div>
 
                 {/* Password with Generator */}
                 {entryType !== "secure_note" && (
@@ -401,23 +519,29 @@ export function EntryEditor({ isOpen, initialEntry, onClose, onSave }: EntryEdit
                   )}
                 </div>
 
-                {/* Action Buttons */}
-                <div className="flex items-center justify-end gap-3 pt-4 border-t border-[var(--border)] mt-auto">
-                  <button
-                    type="button"
-                    onClick={onClose}
-                    className="px-4 py-2 rounded-xl text-xs font-medium text-[var(--text-dim)] hover:text-[var(--text)] transition"
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    type="submit"
-                    disabled={saving || !title.trim()}
-                    className="px-5 py-2 rounded-xl text-xs font-medium text-[var(--accent-fg)] bg-[var(--accent)] hover:opacity-90 active:scale-95 transition flex items-center gap-1.5 shadow-md disabled:opacity-40"
-                  >
-                    <Save className="w-4 h-4" />
-                    <span>{saving ? "Saving..." : "Save Item"}</span>
-                  </button>
+                {/* Modal Footer */}
+                <div className="flex items-center justify-between pt-4 border-t border-[var(--border)] mt-auto shrink-0 bg-[var(--bg)]/30 -mx-6 -mb-6 px-6 py-4">
+                  <div className="text-[11px] text-[var(--text-dim)] flex items-center gap-1.5">
+                    <span className="w-2 h-2 rounded-full bg-[var(--success)]" />
+                    <span>Zero-knowledge encrypted</span>
+                  </div>
+                  <div className="flex items-center gap-2.5">
+                    <button
+                      type="button"
+                      onClick={onClose}
+                      className="px-4 py-2 rounded-xl text-xs font-medium text-[var(--text-dim)] hover:text-[var(--text)] hover:bg-[var(--bg-hover)] transition cursor-pointer"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={saving || !title.trim()}
+                      className="px-5 py-2 rounded-xl text-xs font-semibold text-[var(--accent-fg)] bg-[var(--accent)] hover:opacity-90 active:scale-95 transition flex items-center gap-1.5 shadow-md disabled:opacity-40 cursor-pointer"
+                    >
+                      <Save className="w-4 h-4" />
+                      <span>{saving ? "Saving..." : "Save Item"}</span>
+                    </button>
+                  </div>
                 </div>
               </form>
             </motion.div>
@@ -431,6 +555,92 @@ export function EntryEditor({ isOpen, initialEntry, onClose, onSave }: EntryEdit
         onClose={() => setGeneratorOpen(false)}
         onApply={(gen) => setPassword(gen)}
       />
+
+      {/* All Presets Browser Modal */}
+      <AnimatePresence>
+        {showAllPresetsModal && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm">
+            <motion.div
+              initial={{ scale: 0.95, opacity: 0 }}
+              animate={{ scale: 1, opacity: 1 }}
+              exit={{ scale: 0.95, opacity: 0 }}
+              className="w-full max-w-lg glass-card rounded-2xl border border-[var(--border)] shadow-2xl bg-[var(--bg-elev)] text-[var(--text)] flex flex-col max-h-[85vh] overflow-hidden"
+            >
+              {/* Header */}
+              <div className="flex items-center justify-between p-4 border-b border-[var(--border)] shrink-0">
+                <div className="flex items-center gap-2.5">
+                  <div className="w-7 h-7 rounded-lg gradient-accent flex items-center justify-center text-white shrink-0">
+                    <Sparkles className="w-4 h-4" />
+                  </div>
+                  <div>
+                    <h3 className="text-sm font-bold">Select Company Preset</h3>
+                    <p className="text-[11px] text-[var(--text-dim)]">
+                      Auto-fills title, login URLs, app processes & tags
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowAllPresetsModal(false)}
+                  className="p-1.5 rounded-lg text-[var(--text-dim)] hover:text-[var(--text)] hover:bg-[var(--bg-hover)] cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              {/* Search Bar */}
+              <div className="p-3 border-b border-[var(--border)]/60 bg-[var(--bg)]">
+                <div className="relative">
+                  <Search className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-[var(--text-dim)] pointer-events-none" />
+                  <input
+                    type="text"
+                    autoFocus
+                    value={presetSearch}
+                    onChange={(e) => setPresetSearch(e.target.value)}
+                    placeholder="Search company (e.g. Google, Instagram, Netflix, Steam)..."
+                    className="w-full pl-9 pr-3 py-1.5 rounded-xl bg-[var(--bg-elev)] border border-[var(--border)] text-xs text-[var(--text)] placeholder-[var(--text-dim)]/50 focus:outline-none focus:border-[var(--accent)]"
+                  />
+                </div>
+              </div>
+
+              {/* Presets List */}
+              <div className="flex-1 overflow-y-auto p-4 flex flex-col gap-3">
+                {filteredPresets.length === 0 ? (
+                  <div className="text-center py-8 text-xs text-[var(--text-dim)]">
+                    No company presets matching "{presetSearch}"
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                    {filteredPresets.map((preset) => (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        onClick={() => applyPreset(preset)}
+                        className="flex items-center gap-2.5 p-2.5 rounded-xl bg-[var(--bg)] hover:bg-[var(--bg-hover)] border border-[var(--border)] hover:border-[var(--accent)]/50 transition text-left cursor-pointer group"
+                      >
+                        <div
+                          className="w-7 h-7 rounded-lg flex items-center justify-center font-bold text-xs text-white shrink-0 shadow-sm"
+                          style={{ backgroundColor: preset.brandColor }}
+                        >
+                          {preset.name.charAt(0)}
+                        </div>
+                        <div className="truncate min-w-0">
+                          <div className="text-xs font-semibold text-[var(--text)] truncate group-hover:text-[var(--accent)] transition">
+                            {preset.name}
+                          </div>
+                          <div className="text-[10px] text-[var(--text-dim)] truncate">
+                            {preset.category}
+                          </div>
+                        </div>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
     </>
   );
 }

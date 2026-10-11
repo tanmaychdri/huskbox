@@ -13,7 +13,7 @@ import {
 } from "lucide-react";
 import {
   entriesList, entryGetFull, entryReveal, entrySave, entryDelete,
-  vaultLock, settingsGet, settingsSet,
+  vaultLock, settingsGet, settingsSet, vaultSetPin, vaultHasPin,
   type EntryListItem, type Entry, type EntryDraft, type AppSettings
 } from "@/lib/tauri";
 import { useVaultStore } from "@/stores/vault";
@@ -59,6 +59,10 @@ export function VaultPage() {
     hello_grace_minutes: 5,
   });
 
+  const [hasPinConfigured, setHasPinConfigured] = useState<boolean>(false);
+  const [newPin, setNewPin] = useState<string>("");
+  const [savingPin, setSavingPin] = useState<boolean>(false);
+
   // Load entries
   const fetchEntries = useCallback(async () => {
     try {
@@ -80,7 +84,28 @@ export function VaultPage() {
       setSettings(s);
       document.documentElement.setAttribute("data-theme", s.theme === "auto" ? "dark" : s.theme);
     }).catch(console.error);
+
+    // Check if PIN is configured
+    vaultHasPin().then(setHasPinConfigured).catch(() => { });
   }, [fetchEntries]);
+
+  const handleSavePin = async () => {
+    if (newPin.length < 4) {
+      showToast({ title: "PIN must be at least 4 digits", type: "error" });
+      return;
+    }
+    setSavingPin(true);
+    try {
+      await vaultSetPin(newPin);
+      setHasPinConfigured(true);
+      setNewPin("");
+      showToast({ title: "PIN updated successfully! You can now unlock with PIN.", type: "success" });
+    } catch (err: unknown) {
+      showToast({ title: typeof err === "string" ? err : "Failed to set PIN", type: "error" });
+    } finally {
+      setSavingPin(false);
+    }
+  };
 
   // Load full details for selected entry
   useEffect(() => {
@@ -306,11 +331,10 @@ export function VaultPage() {
                   key={item.id}
                   type="button"
                   onClick={() => setCategory(item.id as SidebarCategory)}
-                  className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs font-medium transition ${
-                    active
-                      ? "bg-[var(--accent)] text-[var(--accent-fg)] shadow-sm"
-                      : "text-[var(--text)] hover:bg-[var(--bg-hover)]"
-                  }`}
+                  className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs font-medium transition ${active
+                    ? "bg-[var(--accent)] text-[var(--accent-fg)] shadow-sm"
+                    : "text-[var(--text)] hover:bg-[var(--bg-hover)]"
+                    }`}
                 >
                   <div className="flex items-center gap-2.5">
                     <Icon className={`w-4 h-4 ${active ? "text-current" : "text-[var(--text-dim)]"}`} />
@@ -318,9 +342,8 @@ export function VaultPage() {
                   </div>
                   {item.count > 0 && (
                     <span
-                      className={`text-[10px] px-1.5 py-0.5 rounded-full font-mono ${
-                        active ? "bg-white/20 text-white" : "bg-[var(--bg-hover)] text-[var(--text-dim)]"
-                      }`}
+                      className={`text-[10px] px-1.5 py-0.5 rounded-full font-mono ${active ? "bg-white/20 text-white" : "bg-[var(--bg-hover)] text-[var(--text-dim)]"
+                        }`}
                     >
                       {item.count}
                     </span>
@@ -348,11 +371,10 @@ export function VaultPage() {
                   key={item.id}
                   type="button"
                   onClick={() => setCategory(item.id as SidebarCategory)}
-                  className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-medium transition ${
-                    active
-                      ? "bg-[var(--accent)] text-[var(--accent-fg)] shadow-sm"
-                      : "text-[var(--text)] hover:bg-[var(--bg-hover)]"
-                  }`}
+                  className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-medium transition ${active
+                    ? "bg-[var(--accent)] text-[var(--accent-fg)] shadow-sm"
+                    : "text-[var(--text)] hover:bg-[var(--bg-hover)]"
+                    }`}
                 >
                   <Icon className={`w-4 h-4 ${active ? "text-current" : "text-[var(--text-dim)]"}`} />
                   <span>{item.label}</span>
@@ -391,14 +413,14 @@ export function VaultPage() {
         <div className="p-3 border-b border-[var(--border)] flex flex-col gap-2 shrink-0">
           <div className="flex items-center gap-2">
             <div className="relative flex-1">
-              <Search className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-[var(--text-dim)]" />
+              <Search className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-[var(--text-dim)] pointer-events-none" />
               <input
                 id="vault-search-input"
                 type="text"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Search vault... (/)"
-                className="w-full pl-8.5 pr-8 py-1.5 rounded-xl bg-[var(--bg-elev)] border border-[var(--border)] text-xs text-[var(--text)] placeholder-[var(--text-dim)]/50 focus:outline-none focus:border-[var(--accent)]"
+                placeholder="Search"
+                className="w-full pl-9 pr-8 py-1.5 rounded-xl bg-[var(--bg-elev)] border border-[var(--border)] text-xs text-[var(--text)] placeholder-[var(--text-dim)]/50 focus:outline-none focus:border-[var(--accent)]"
               />
               {searchQuery && (
                 <button
@@ -439,11 +461,10 @@ export function VaultPage() {
                 <div
                   key={item.id}
                   onClick={() => setSelectedId(item.id)}
-                  className={`group relative flex items-center justify-between p-2.5 rounded-xl cursor-pointer transition select-none ${
-                    isSelected
-                      ? "bg-[var(--bg-elev)] border border-[var(--accent)] shadow-sm"
-                      : "hover:bg-[var(--bg-elev)] border border-transparent"
-                  }`}
+                  className={`group relative flex items-center justify-between p-2.5 rounded-xl cursor-pointer transition select-none ${isSelected
+                    ? "bg-[var(--bg-elev)] border border-[var(--accent)] shadow-sm"
+                    : "hover:bg-[var(--bg-elev)] border border-transparent"
+                    }`}
                 >
                   <div className="flex items-center gap-3 overflow-hidden">
                     <LetterAvatar title={item.title} size="md" />
@@ -463,11 +484,10 @@ export function VaultPage() {
                       e.stopPropagation();
                       handleToggleFavorite(item);
                     }}
-                    className={`p-1 rounded-lg transition ${
-                      item.favorite
-                        ? "text-[var(--warning)] opacity-100"
-                        : "text-[var(--text-dim)] opacity-0 group-hover:opacity-100 hover:text-[var(--warning)]"
-                    }`}
+                    className={`p-1 rounded-lg transition ${item.favorite
+                      ? "text-[var(--warning)] opacity-100"
+                      : "text-[var(--text-dim)] opacity-0 group-hover:opacity-100 hover:text-[var(--warning)]"
+                      }`}
                   >
                     <Star className={`w-3.5 h-3.5 ${item.favorite ? "fill-current" : ""}`} />
                   </button>
@@ -612,7 +632,7 @@ export function VaultPage() {
                 </select>
               </div>
 
-              <div className="flex items-center justify-between py-2">
+              <div className="flex items-center justify-between py-2 border-b border-[var(--border)]/50">
                 <div>
                   <div className="text-xs font-medium">Screen Capture Protection</div>
                   <div className="text-[11px] text-[var(--text-dim)]">
@@ -625,6 +645,44 @@ export function VaultPage() {
                   onChange={(e) => updateSetting("capture_protection", e.target.checked)}
                   className="accent-[var(--accent)] w-4 h-4 cursor-pointer"
                 />
+              </div>
+
+              {/* PIN Configuration Section */}
+              <div className="flex flex-col gap-2 pt-1">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <div className="text-xs font-medium">Quick Unlock PIN</div>
+                    <div className="text-[11px] text-[var(--text-dim)]">
+                      {hasPinConfigured
+                        ? "6-digit PIN is active for quick vault unlocking."
+                        : "No PIN configured. Set a 6-digit PIN to enable quick unlocking."}
+                    </div>
+                  </div>
+                  <span className={`px-2 py-0.5 rounded-full text-[10px] font-semibold ${hasPinConfigured
+                    ? "bg-emerald-500/10 text-emerald-400 border border-emerald-500/20"
+                    : "bg-amber-500/10 text-amber-400 border border-amber-500/20"
+                    }`}>
+                    {hasPinConfigured ? "Configured" : "Not Set"}
+                  </span>
+                </div>
+                <div className="flex items-center gap-2 mt-1">
+                  <input
+                    type="password"
+                    maxLength={8}
+                    value={newPin}
+                    onChange={(e) => setNewPin(e.target.value.replace(/\D/g, ""))}
+                    placeholder={hasPinConfigured ? "New PIN (4-8 digits)" : "Enter 6-digit PIN"}
+                    className="flex-1 px-3 py-1.5 rounded-xl bg-[var(--bg)] border border-[var(--border)] text-xs text-[var(--text)] focus:outline-none focus:border-[var(--accent)] font-mono tracking-widest"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleSavePin}
+                    disabled={savingPin || newPin.length < 4}
+                    className="hb-btn hb-btn-primary px-3 py-1.5 text-xs font-medium shrink-0 disabled:opacity-40 cursor-pointer"
+                  >
+                    {savingPin ? "Saving…" : hasPinConfigured ? "Update PIN" : "Enable PIN"}
+                  </button>
+                </div>
               </div>
             </div>
 
@@ -645,9 +703,8 @@ export function VaultPage() {
                   <button
                     type="button"
                     onClick={() => updateSetting("theme", "dark")}
-                    className={`flex items-center gap-1.5 px-3 py-1 rounded-lg text-xs font-medium transition ${
-                      settings.theme === "dark" ? "bg-[var(--bg-elev)] text-[var(--text)] shadow-sm" : "text-[var(--text-dim)]"
-                    }`}
+                    className={`flex items-center gap-1.5 px-3 py-1 rounded-lg text-xs font-medium transition ${settings.theme === "dark" ? "bg-[var(--bg-elev)] text-[var(--text)] shadow-sm" : "text-[var(--text-dim)]"
+                      }`}
                   >
                     <Moon className="w-3.5 h-3.5" />
                     <span>Dark</span>
@@ -655,9 +712,8 @@ export function VaultPage() {
                   <button
                     type="button"
                     onClick={() => updateSetting("theme", "light")}
-                    className={`flex items-center gap-1.5 px-3 py-1 rounded-lg text-xs font-medium transition ${
-                      settings.theme === "light" ? "bg-[var(--bg-elev)] text-[var(--text)] shadow-sm" : "text-[var(--text-dim)]"
-                    }`}
+                    className={`flex items-center gap-1.5 px-3 py-1 rounded-lg text-xs font-medium transition ${settings.theme === "light" ? "bg-[var(--bg-elev)] text-[var(--text)] shadow-sm" : "text-[var(--text-dim)]"
+                      }`}
                   >
                     <Sun className="w-3.5 h-3.5" />
                     <span>Light</span>

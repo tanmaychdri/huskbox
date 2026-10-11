@@ -62,12 +62,19 @@ export interface VaultCreateResult {
 // ── Vault ──────────────────────────────────────────────────────────────────────
 
 export const vaultExists = () => invoke<boolean>("vault_exists");
+export const vaultHasPin = () => invoke<boolean>("vault_has_pin");
 
-export const vaultCreate = (masterPassword: string) =>
-  invoke<VaultCreateResult>("vault_create", { masterPassword });
+export const vaultCreate = (masterPassword: string, pin?: string) =>
+  invoke<VaultCreateResult>("vault_create", { masterPassword, pin: pin || null });
 
 export const vaultUnlockMaster = (masterPassword: string) =>
   invoke<void>("vault_unlock_master", { masterPassword });
+
+export const vaultUnlockPin = (pin: string) =>
+  invoke<void>("vault_unlock_pin", { pin });
+
+export const vaultSetPin = (pin: string) =>
+  invoke<void>("vault_set_pin", { pin });
 
 export const vaultLock = () => invoke<void>("vault_lock");
 export const vaultReset = () => invoke<void>("vault_reset");

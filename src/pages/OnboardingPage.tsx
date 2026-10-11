@@ -122,7 +122,7 @@ export function OnboardingPage() {
       // Create the vault — this is the slow step (KDF benchmark)
       setLoading(true);
       try {
-        const result = await vaultCreate(password);
+        const result = await vaultCreate(password, pin);
         setRecoveryKey(result.recovery_key_display);
       } catch (e) {
         setError(String(e));
