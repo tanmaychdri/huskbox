@@ -97,6 +97,10 @@ pub struct KeysFile {
     pub pin_kdf_params: Option<KdfParams>,
     #[serde(default)]
     pub pin_wrapped_vault_key: Option<EncryptedBlob>,
+    #[serde(default)]
+    pub face_wrapped_vault_key: Option<EncryptedBlob>,
+    #[serde(default)]
+    pub face_template_data: Option<String>,
 }
 
 // ── Vault lifecycle commands ─────────────────────────────────────────────────
@@ -188,6 +192,8 @@ pub async fn vault_create(
         recovery_wrapped_vault_key: recovery_wrapped,
         pin_kdf_params: pin_kdf,
         pin_wrapped_vault_key: pin_wrapped,
+        face_wrapped_vault_key: None,
+        face_template_data: None,
     };
     state.save_keys(&keys_file).map_err(|e| e.to_string())?;
 
@@ -306,6 +312,95 @@ pub fn vault_set_pin(pin: String, state: State<AppState>) -> Result<(), String> 
     state.save_keys(&keys).map_err(|e| e.to_string())?;
 
     tracing::info!("PIN updated successfully for vault");
+    Ok(())
+}
+
+/// Check if vault has Face ID configured.
+#[tauri::command]
+pub fn vault_has_face_id(state: State<AppState>) -> bool {
+    if let Ok(keys) = state.load_keys() {
+        keys.face_wrapped_vault_key.is_some() && keys.face_template_data.is_some()
+    } else {
+        false
+    }
+}
+
+/// Retrieve the enrolled facial biometric template vector data for client-side matching.
+#[tauri::command]
+pub fn vault_get_face_template(state: State<AppState>) -> Result<Option<String>, String> {
+    let keys = state.load_keys().map_err(|e| e.to_string())?;
+    Ok(keys.face_template_data)
+}
+
+/// Enroll or update Face ID for the currently unlocked vault.
+#[tauri::command]
+pub fn vault_set_face_id(
+    face_token: String,
+    template_data: String,
+    state: State<AppState>,
+) -> Result<(), String> {
+    use zeroize::Zeroize;
+    use crate::crypto::keywrap::{derive_face_wrapping_key, wrap_key};
+
+    let mut vault_key = state.session.get_vault_key().map_err(|e| e.to_string())?;
+    let mut device_secret = state.get_or_create_device_secret().map_err(|e| e.to_string())?;
+
+    let face_wrap_key = derive_face_wrapping_key(face_token.as_bytes(), &device_secret)
+        .map_err(|e| e.to_string())?;
+    device_secret.zeroize();
+
+    let wrapped = wrap_key(&vault_key, &face_wrap_key).map_err(|e| e.to_string())?;
+    vault_key.zeroize();
+
+    let mut keys = state.load_keys().map_err(|e| e.to_string())?;
+    keys.face_wrapped_vault_key = Some(wrapped);
+    keys.face_template_data = Some(template_data);
+    state.save_keys(&keys).map_err(|e| e.to_string())?;
+
+    tracing::info!("Face ID configured successfully for vault");
+    Ok(())
+}
+
+/// Unlock vault with verified Face ID token.
+#[tauri::command]
+pub async fn vault_unlock_face_id(
+    face_token: String,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    use zeroize::Zeroize;
+    use crate::crypto::keywrap::{derive_face_wrapping_key, unwrap_key};
+
+    let keys = state.load_keys().map_err(|e| e.to_string())?;
+
+    let face_wrapped_vault_key = keys
+        .face_wrapped_vault_key
+        .as_ref()
+        .ok_or_else(|| "Face ID is not configured for this vault.".to_string())?;
+
+    let mut device_secret = state.get_or_create_device_secret().map_err(|e| e.to_string())?;
+
+    let face_wrap_key = derive_face_wrapping_key(face_token.as_bytes(), &device_secret)
+        .map_err(|e| e.to_string())?;
+    device_secret.zeroize();
+
+    let vault_key = unwrap_key(face_wrapped_vault_key, &face_wrap_key)
+        .map_err(|_| "Face ID verification failed. Biometric token mismatch.".to_string())?;
+
+    state.vault.open(&vault_key).map_err(|e| e.to_string())?;
+    state.session.set_unlocked(vault_key, UnlockMethod::WindowsHello);
+
+    tracing::info!("Vault unlocked with Face ID");
+    Ok(())
+}
+
+/// Remove Face ID enrollment from vault.
+#[tauri::command]
+pub fn vault_remove_face_id(state: State<AppState>) -> Result<(), String> {
+    let mut keys = state.load_keys().map_err(|e| e.to_string())?;
+    keys.face_wrapped_vault_key = None;
+    keys.face_template_data = None;
+    state.save_keys(&keys).map_err(|e| e.to_string())?;
+    tracing::info!("Face ID removed from vault");
     Ok(())
 }
 

@@ -20,12 +20,17 @@ src-tauri/gen/
 *.sqlite
 *.sqlite3
 *.kunji
+*.kunjibak
+*.enc
 keys.json
 settings.json
 *.key
 *.pem
 *.pfx
 *.p12
+
+# Graphify Knowledge Graph
+graphify-out/
 
 # Environment files & Secrets
 .env
@@ -34,11 +39,12 @@ settings.json
 .env.*
 !.env.example
 
-# Logs
+# Logs & Temp
 *.log
 npm-debug.log*
 yarn-debug.log*
 pnpm-debug.log*
+*.tmp
 
 # OS & Editor
 .DS_Store
@@ -50,3 +56,4 @@ Desktop.ini
 .idea/
 *.suo
 *.user
+

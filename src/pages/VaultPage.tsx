@@ -9,17 +9,19 @@ import {
   Search, Plus, Star, Key, FileText, CreditCard, User,
   Activity, Dna, Settings, Lock, Eye, EyeOff, Copy, Check,
   Trash2, Edit3, Globe, AppWindow, Clock, Tag,
-  AlertTriangle, ShieldCheck, Sun, Moon
+  AlertTriangle, ShieldCheck, Sun, Moon, ScanFace
 } from "lucide-react";
 import {
   entriesList, entryGetFull, entryReveal, entrySave, entryDelete,
   vaultLock, settingsGet, settingsSet, vaultSetPin, vaultHasPin,
+  vaultHasFaceId, vaultRemoveFaceId,
   type EntryListItem, type Entry, type EntryDraft, type AppSettings
 } from "@/lib/tauri";
 import { useVaultStore } from "@/stores/vault";
 import { LetterAvatar } from "@/components/LetterAvatar";
 import { EntryEditor } from "@/components/EntryEditor";
 import { CommandPalette } from "@/components/CommandPalette";
+import { FaceScannerModal } from "@/components/FaceScannerModal";
 import { useToast } from "@/components/Toast";
 
 type SidebarCategory = "all" | "favorites" | "login" | "secure_note" | "card" | "identity" | "health" | "generator" | "settings";
@@ -63,6 +65,10 @@ export function VaultPage() {
   const [newPin, setNewPin] = useState<string>("");
   const [savingPin, setSavingPin] = useState<boolean>(false);
 
+  const [hasFaceId, setHasFaceId] = useState<boolean>(false);
+  const [faceModalMode, setFaceModalMode] = useState<"enroll" | "verify" | null>(null);
+  const [removingFaceId, setRemovingFaceId] = useState<boolean>(false);
+
   // Load entries
   const fetchEntries = useCallback(async () => {
     try {
@@ -87,6 +93,8 @@ export function VaultPage() {
 
     // Check if PIN is configured
     vaultHasPin().then(setHasPinConfigured).catch(() => { });
+    // Check if Face ID is configured
+    vaultHasFaceId().then(setHasFaceId).catch(() => { });
   }, [fetchEntries]);
 
   const handleSavePin = async () => {
@@ -104,6 +112,19 @@ export function VaultPage() {
       showToast({ title: typeof err === "string" ? err : "Failed to set PIN", type: "error" });
     } finally {
       setSavingPin(false);
+    }
+  };
+
+  const handleRemoveFaceId = async () => {
+    setRemovingFaceId(true);
+    try {
+      await vaultRemoveFaceId();
+      setHasFaceId(false);
+      showToast({ title: "Face ID profile removed", type: "success" });
+    } catch (err: unknown) {
+      showToast({ title: typeof err === "string" ? err : "Failed to remove Face ID", type: "error" });
+    } finally {
+      setRemovingFaceId(false);
     }
   };
 
@@ -398,7 +419,7 @@ export function VaultPage() {
             <kbd className="px-1.5 py-0.5 text-[9px] font-mono bg-danger/10 rounded">Ctrl+L</kbd>
           </button>
           <div className="px-3 text-[10px] text-[var(--text-dim)] flex justify-between items-center">
-            <span>HuskBox v0.1.0</span>
+            <span>HuskBox v0.2.0</span>
             <span className="flex items-center gap-1 text-[var(--success)]">
               <span className="w-1.5 h-1.5 rounded-full bg-[var(--success)] inline-block" />
               Encrypted
@@ -467,7 +488,13 @@ export function VaultPage() {
                     }`}
                 >
                   <div className="flex items-center gap-3 overflow-hidden">
-                    <LetterAvatar title={item.title} size="md" />
+                    <LetterAvatar
+                      title={item.title}
+                      urls={item.url_patterns}
+                      apps={item.app_patterns}
+                      tags={item.tags}
+                      size="md"
+                    />
                     <div className="truncate">
                       <div className="text-xs font-semibold text-[var(--text)] truncate">
                         {item.title}
@@ -684,6 +711,76 @@ export function VaultPage() {
                   </button>
                 </div>
               </div>
+
+              {/* Face ID Biometric Unlock Section */}
+              <div className="flex flex-col gap-2.5 pt-3 border-t border-[var(--border)]/50">
+                <div className="flex items-start justify-between gap-3">
+                  <div className="flex items-start gap-2.5">
+                    <div className="w-8 h-8 rounded-xl bg-[var(--accent)]/10 border border-[var(--accent)]/20 flex items-center justify-center shrink-0 text-[var(--accent)] mt-0.5">
+                      <ScanFace className="w-4 h-4" />
+                    </div>
+                    <div>
+                      <div className="text-xs font-semibold flex items-center gap-2">
+                        <span>Face ID Biometric Unlock</span>
+                        <span className="text-[10px] font-normal px-2 py-0.5 rounded-full bg-[var(--accent)]/10 text-[var(--accent)] border border-[var(--accent)]/20">
+                          Works with any webcam
+                        </span>
+                      </div>
+                      <div className="text-[11px] text-[var(--text-dim)] mt-0.5 leading-relaxed">
+                        Unlock your vault and authenticate autofill using your laptop or USB webcam.
+                        Does not require Windows Hello infrared hardware; biometric vectors are stored 100% offline and encrypted.
+                      </div>
+                    </div>
+                  </div>
+                  <span
+                    className={`px-2 py-0.5 rounded-full text-[10px] font-semibold shrink-0 ${
+                      hasFaceId
+                        ? "bg-emerald-500/10 text-emerald-400 border border-emerald-500/20"
+                        : "bg-amber-500/10 text-amber-400 border border-amber-500/20"
+                    }`}
+                  >
+                    {hasFaceId ? "Configured" : "Not Set"}
+                  </span>
+                </div>
+
+                <div className="flex items-center gap-2 pl-10 mt-1">
+                  {hasFaceId ? (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => setFaceModalMode("verify")}
+                        className="hb-btn hb-btn-secondary px-3 py-1.5 text-xs font-medium cursor-pointer"
+                      >
+                        Test Face ID
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setFaceModalMode("enroll")}
+                        className="hb-btn hb-btn-secondary px-3 py-1.5 text-xs font-medium cursor-pointer"
+                      >
+                        Re-enroll Face
+                      </button>
+                      <button
+                        type="button"
+                        disabled={removingFaceId}
+                        onClick={handleRemoveFaceId}
+                        className="hb-btn hb-btn-danger px-3 py-1.5 text-xs font-medium cursor-pointer disabled:opacity-40"
+                      >
+                        {removingFaceId ? "Removing…" : "Remove Face ID"}
+                      </button>
+                    </>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setFaceModalMode("enroll")}
+                      className="hb-btn hb-btn-primary px-3.5 py-1.5 text-xs font-medium flex items-center gap-1.5 cursor-pointer shadow-sm"
+                    >
+                      <ScanFace className="w-3.5 h-3.5" />
+                      <span>Setup Face ID</span>
+                    </button>
+                  )}
+                </div>
+              </div>
             </div>
 
             {/* Appearance Card */}
@@ -728,7 +825,13 @@ export function VaultPage() {
             {/* Header: Avatar, Title, Actions */}
             <div className="flex items-start justify-between pb-6 border-b border-[var(--border)]">
               <div className="flex items-center gap-4">
-                <LetterAvatar title={selectedEntry.title} size="xl" />
+                <LetterAvatar
+                  title={selectedEntry.title}
+                  urls={selectedEntry.url_patterns}
+                  apps={selectedEntry.app_patterns}
+                  tags={selectedEntry.tags}
+                  size="xl"
+                />
                 <div>
                   <div className="flex items-center gap-2">
                     <h1 className="text-xl font-bold tracking-tight text-[var(--text)]">
@@ -1018,6 +1121,24 @@ export function VaultPage() {
           </div>
         )}
       </AnimatePresence>
+
+      {/* Face ID Scanner / Enrollment Modal */}
+      <FaceScannerModal
+        isOpen={faceModalMode !== null}
+        mode={faceModalMode || "enroll"}
+        onClose={() => setFaceModalMode(null)}
+        onSuccess={() => {
+          const isEnrolling = faceModalMode === "enroll";
+          setFaceModalMode(null);
+          vaultHasFaceId().then(setHasFaceId);
+          showToast({
+            title: isEnrolling
+              ? "Face ID successfully configured! You can now quick-unlock with your face."
+              : "Face ID verified successfully!",
+            type: "success",
+          });
+        }}
+      />
     </div>
   );
 }

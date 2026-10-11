@@ -9,6 +9,7 @@
 | **M2** | Onboarding + Unlock UI (4-step onboarding, PIN pad, Master Password, Lockout) | ✅ Complete |
 | **M3** | Vault UI (3-pane layout, search, CRUD, letter avatars, generator, health, settings) | ✅ Complete |
 | **M4** | PIN + Windows Hello (DPAPI wrap, KeyCredentialManager/UserConsentVerifier) | ⏳ Next |
+| **M4.5** | Face ID Biometrics (Hardware-agnostic Webcam Face Unlock + Autofill) | ✅ Complete (31/31 tests pass) |
 | **M5** | Detector + Popup (UIA focus listener, password-field detection, global hotkey) | ✅ Complete |
 | **M6** | Filler + SendInput Keystroke Injection (Unicode SendInput, Tab navigation) | ✅ Complete |
 | **M7** | Save-new-login + exclusions | 📋 Planned |

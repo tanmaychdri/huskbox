@@ -63,6 +63,13 @@ export interface VaultCreateResult {
 
 export const vaultExists = () => invoke<boolean>("vault_exists");
 export const vaultHasPin = () => invoke<boolean>("vault_has_pin");
+export const vaultHasFaceId = () => invoke<boolean>("vault_has_face_id");
+export const vaultGetFaceTemplate = () => invoke<string | null>("vault_get_face_template");
+export const vaultSetFaceId = (faceToken: string, templateData: string) =>
+  invoke<void>("vault_set_face_id", { faceToken, templateData });
+export const vaultUnlockFaceId = (faceToken: string) =>
+  invoke<void>("vault_unlock_face_id", { faceToken });
+export const vaultRemoveFaceId = () => invoke<void>("vault_remove_face_id");
 
 export const vaultCreate = (masterPassword: string, pin?: string) =>
   invoke<VaultCreateResult>("vault_create", { masterPassword, pin: pin || null });

@@ -64,6 +64,27 @@ pub fn derive_pin_wrapping_key(
     Ok(okm)
 }
 
+/// Derive a Face ID wrapping key from a face token and device secret via HKDF.
+pub fn derive_face_wrapping_key(
+    face_token: &[u8],
+    device_secret: &[u8],
+) -> Result<[u8; 32], AppError> {
+    use hkdf::Hkdf;
+    use sha2::Sha256;
+
+    let mut ikm = Vec::with_capacity(face_token.len() + device_secret.len());
+    ikm.extend_from_slice(face_token);
+    ikm.extend_from_slice(device_secret);
+
+    let hk = Hkdf::<Sha256>::new(None, &ikm);
+    let mut okm = [0u8; 32];
+    hk.expand(b"huskbox-face-wrap-v1", &mut okm)
+        .map_err(|e| AppError::Crypto(format!("HKDF expand failed: {e}")))?;
+
+    ikm.zeroize();
+    Ok(okm)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -117,6 +138,31 @@ mod tests {
         let pin_wrap_key = derive_pin_wrapping_key(&pin_derived, device_secret).unwrap();
         let blob = wrap_key(&vault_key, &pin_wrap_key).unwrap();
         let recovered = unwrap_key(&blob, &pin_wrap_key).unwrap();
+        assert_eq!(vault_key, recovered);
+    }
+
+    #[test]
+    fn test_face_wrapping_key_deterministic() {
+        let face_token = b"test_face_token_high_entropy_secret";
+        let device_secret = b"device_secret_dpapi_protected";
+
+        let key1 = derive_face_wrapping_key(face_token, device_secret).unwrap();
+        let key2 = derive_face_wrapping_key(face_token, device_secret).unwrap();
+        assert_eq!(key1, key2);
+
+        let key3 = derive_face_wrapping_key(b"different_face_token", device_secret).unwrap();
+        assert_ne!(key1, key3);
+    }
+
+    #[test]
+    fn test_face_wrapping_full_roundtrip() {
+        let vault_key = random_key_256().unwrap();
+        let face_token = b"test_biometric_token_32_bytes_len";
+        let device_secret = b"device_hardware_bound_secret_key";
+
+        let face_wrap_key = derive_face_wrapping_key(face_token, device_secret).unwrap();
+        let blob = wrap_key(&vault_key, &face_wrap_key).unwrap();
+        let recovered = unwrap_key(&blob, &face_wrap_key).unwrap();
         assert_eq!(vault_key, recovered);
     }
 }

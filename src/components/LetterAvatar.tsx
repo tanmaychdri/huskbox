@@ -1,5 +1,7 @@
-// components/LetterAvatar.tsx — Offline letter avatar with deterministic color hashing
+// components/LetterAvatar.tsx — Offline account avatar with authentic company logos & letter fallback
 // Strict zero-network rule: never fetch remote favicons.
+
+import { CompanyLogo, findPresetForEntry } from "./CompanyLogo";
 
 const PALETTES = [
   { bg: "#3B82F6", fg: "#FFFFFF" }, // Blue
@@ -23,18 +25,51 @@ function hashString(str: string): number {
   return Math.abs(hash);
 }
 
-interface LetterAvatarProps {
+export interface LetterAvatarProps {
   title: string;
-  size?: "sm" | "md" | "lg" | "xl";
+  urls?: string[];
+  apps?: string[];
+  tags?: string[];
+  presetId?: string;
+  size?: "xs" | "sm" | "md" | "lg" | "xl";
   className?: string;
 }
 
-export function LetterAvatar({ title, size = "md", className = "" }: LetterAvatarProps) {
+export function LetterAvatar({
+  title,
+  urls,
+  apps,
+  tags,
+  presetId,
+  size = "md",
+  className = "",
+}: LetterAvatarProps) {
+  // Check if this account corresponds to any of our preset companies
+  const preset = findPresetForEntry({
+    presetId,
+    title,
+    urls,
+    apps,
+    tags,
+  });
+
+  if (preset) {
+    return (
+      <CompanyLogo
+        presetId={preset.id}
+        size={size}
+        className={className}
+      />
+    );
+  }
+
+  // Fallback: Deterministic offline letter avatar
   const cleanTitle = (title || "U").trim();
   const letter = cleanTitle.charAt(0).toUpperCase();
   const palette = PALETTES[hashString(cleanTitle) % PALETTES.length];
 
   const sizeClasses = {
+    xs: "w-5 h-5 text-[10px] rounded-md",
     sm: "w-7 h-7 text-xs rounded-lg",
     md: "w-9 h-9 text-sm rounded-xl",
     lg: "w-12 h-12 text-lg rounded-2xl",
@@ -54,3 +89,4 @@ export function LetterAvatar({ title, size = "md", className = "" }: LetterAvata
     </div>
   );
 }
+

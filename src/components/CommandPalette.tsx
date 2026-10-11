@@ -245,7 +245,13 @@ export function CommandPalette({
                         }`}
                       >
                         <div className="flex items-center gap-2.5 overflow-hidden">
-                          <LetterAvatar title={ent.title} size="sm" />
+                          <LetterAvatar
+                            title={ent.title}
+                            urls={ent.url_patterns}
+                            apps={ent.app_patterns}
+                            tags={ent.tags}
+                            size="sm"
+                          />
                           <div className="truncate">
                             <div className="font-medium truncate">{ent.title}</div>
                             <div className={`text-[10px] truncate ${isSelected ? "opacity-80" : "text-[var(--text-dim)]"}`}>

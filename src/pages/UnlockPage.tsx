@@ -10,9 +10,10 @@
 import { useState, useEffect, useCallback, useRef } from "react";
 import { useNavigate } from "react-router-dom";
 import { motion, AnimatePresence } from "framer-motion";
-import { Lock, Shield, KeyRound, Eye, EyeOff, Fingerprint, Delete, ArrowRight, AlertCircle, ShieldAlert } from "lucide-react";
-import { vaultUnlockMaster, vaultUnlockPin, vaultHasPin, vaultReset } from "@/lib/tauri";
+import { Lock, Shield, KeyRound, Eye, EyeOff, Fingerprint, Delete, ArrowRight, AlertCircle, ShieldAlert, ScanFace } from "lucide-react";
+import { vaultUnlockMaster, vaultUnlockPin, vaultHasPin, vaultReset, vaultHasFaceId } from "@/lib/tauri";
 import { useVaultStore } from "@/stores/vault";
+import { FaceScannerModal } from "@/components/FaceScannerModal";
 
 export function UnlockPage() {
   const navigate = useNavigate();
@@ -20,6 +21,8 @@ export function UnlockPage() {
 
   const [mode, setMode] = useState<"pin" | "master">("pin");
   const [hasPin, setHasPin] = useState<boolean | null>(null);
+  const [hasFaceId, setHasFaceId] = useState<boolean>(false);
+  const [faceModalOpen, setFaceModalOpen] = useState(false);
   const [pin, setPin] = useState<string>("");
   const [masterPassword, setMasterPassword] = useState("");
   const [showMaster, setShowMaster] = useState(false);
@@ -32,7 +35,7 @@ export function UnlockPage() {
 
   const masterInputRef = useRef<HTMLInputElement>(null);
 
-  // Check if PIN is configured for this vault on mount
+  // Check if PIN & Face ID are configured for this vault on mount
   useEffect(() => {
     vaultHasPin()
       .then((configured) => {
@@ -45,6 +48,10 @@ export function UnlockPage() {
         setHasPin(false);
         setMode("master");
       });
+
+    vaultHasFaceId()
+      .then(setHasFaceId)
+      .catch(() => setHasFaceId(false));
   }, []);
 
   // Trigger shake animation
@@ -321,6 +328,18 @@ export function UnlockPage() {
               </button>
             </div>
 
+            {/* Face ID Quick Unlock Button */}
+            {hasFaceId && (
+              <button
+                type="button"
+                onClick={() => setFaceModalOpen(true)}
+                className="mt-2 w-full py-2.5 px-4 rounded-xl text-sm font-medium text-[var(--accent)] bg-[var(--accent)]/10 hover:bg-[var(--accent)]/20 active:scale-[0.98] transition flex items-center justify-center gap-2 border border-[var(--accent)]/30 cursor-pointer shadow-sm"
+              >
+                <ScanFace className="w-4 h-4" />
+                <span>Unlock with Face ID</span>
+              </button>
+            )}
+
             {/* Windows Hello Shortcut Button */}
             {helloAvailable && (
               <button
@@ -409,6 +428,18 @@ export function UnlockPage() {
               )}
             </button>
 
+            {/* Face ID Quick Unlock Button in Master Mode */}
+            {hasFaceId && (
+              <button
+                type="button"
+                onClick={() => setFaceModalOpen(true)}
+                className="w-full py-2 px-4 rounded-xl text-xs font-medium text-[var(--accent)] bg-[var(--accent)]/10 hover:bg-[var(--accent)]/20 active:scale-[0.98] transition flex items-center justify-center gap-2 border border-[var(--accent)]/30 cursor-pointer shadow-sm"
+              >
+                <ScanFace className="w-3.5 h-3.5" />
+                <span>Quick Unlock with Face ID</span>
+              </button>
+            )}
+
             {/* Back to PIN / Forgot */}
             <div className="flex justify-between items-center mt-2">
               {hasPin !== false ? (
@@ -495,6 +526,18 @@ export function UnlockPage() {
           )}
         </AnimatePresence>
       </motion.div>
+
+      {/* Face ID Biometric Unlock Modal */}
+      <FaceScannerModal
+        isOpen={faceModalOpen}
+        mode="verify"
+        onClose={() => setFaceModalOpen(false)}
+        onSuccess={() => {
+          setFaceModalOpen(false);
+          setStatus("unlocked");
+          navigate("/vault");
+        }}
+      />
     </div>
   );
 }

@@ -59,6 +59,11 @@ pub fn run() {
             // Vault lifecycle
             commands::vault_exists,
             commands::vault_has_pin,
+            commands::vault_has_face_id,
+            commands::vault_get_face_template,
+            commands::vault_set_face_id,
+            commands::vault_unlock_face_id,
+            commands::vault_remove_face_id,
             commands::vault_create,
             commands::vault_unlock_master,
             commands::vault_unlock_pin,

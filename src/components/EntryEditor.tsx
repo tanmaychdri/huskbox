@@ -5,6 +5,7 @@ import { useState, useEffect, useMemo, useRef } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import { X, Save, Eye, EyeOff, Dna, Star, Plus, Globe, AppWindow, Tag, FileText, Sparkles, ChevronDown, Check, Search } from "lucide-react";
 import { LetterAvatar } from "./LetterAvatar";
+import { CompanyLogo } from "./CompanyLogo";
 import { GeneratorModal } from "./GeneratorModal";
 import { SERVICE_PRESETS, type ServicePreset } from "@/lib/presets";
 import type { EntryDraft, Entry } from "@/lib/tauri";
@@ -192,7 +193,14 @@ export function EntryEditor({ isOpen, initialEntry, onClose, onSave }: EntryEdit
               {/* Header */}
               <div className="flex items-center justify-between px-6 py-4.5 border-b border-[var(--border)] shrink-0 bg-[var(--bg)]/40">
                 <div className="flex items-center gap-3">
-                  <LetterAvatar title={title || "New"} size="md" />
+                  <LetterAvatar
+                    title={title || "New"}
+                    urls={urls}
+                    apps={apps}
+                    tags={tags}
+                    presetId={selectedPreset?.id}
+                    size="md"
+                  />
                   <div>
                     <h2 className="text-base font-bold leading-tight">
                       {initialEntry ? "Edit Vault Item" : "New Vault Item"}
@@ -278,10 +286,7 @@ export function EntryEditor({ isOpen, initialEntry, onClose, onSave }: EntryEdit
                                 : "bg-[var(--bg-elev)] border-[var(--border)] hover:bg-[var(--bg-hover)] text-[var(--text-dim)] hover:text-[var(--text)]"
                             }`}
                           >
-                            <span
-                              className="w-2 h-2 rounded-full shrink-0"
-                              style={{ backgroundColor: preset.brandColor }}
-                            />
+                            <CompanyLogo presetId={preset.id} size="xs" />
                             <span>{preset.name}</span>
                           </button>
                         );
@@ -618,12 +623,7 @@ export function EntryEditor({ isOpen, initialEntry, onClose, onSave }: EntryEdit
                         onClick={() => applyPreset(preset)}
                         className="flex items-center gap-2.5 p-2.5 rounded-xl bg-[var(--bg)] hover:bg-[var(--bg-hover)] border border-[var(--border)] hover:border-[var(--accent)]/50 transition text-left cursor-pointer group"
                       >
-                        <div
-                          className="w-7 h-7 rounded-lg flex items-center justify-center font-bold text-xs text-white shrink-0 shadow-sm"
-                          style={{ backgroundColor: preset.brandColor }}
-                        >
-                          {preset.name.charAt(0)}
-                        </div>
+                        <CompanyLogo presetId={preset.id} size="sm" />
                         <div className="truncate min-w-0">
                           <div className="text-xs font-semibold text-[var(--text)] truncate group-hover:text-[var(--accent)] transition">
                             {preset.name}

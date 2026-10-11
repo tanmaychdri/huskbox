@@ -1,6 +1,6 @@
 [package]
 name = "huskbox"
-version = "0.1.0"
+version = "0.2.0"
 description = "HuskBox — Offline Password Manager for Windows"
 authors = []
 edition = "2021"

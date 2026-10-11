@@ -1,13 +1,11 @@
-// src/popup/PopupApp.tsx — System-wide Autofill Popup window
-// Connects to background detector, lists matching credentials, and triggers SendInput injection.
-
 import { useState, useEffect, useCallback, useRef } from "react";
 import { motion, AnimatePresence } from "framer-motion";
-import { Shield, Check, X, Search, Lock, ArrowRight } from "lucide-react";
+import { Shield, Check, X, Search, Lock, ArrowRight, ScanFace } from "lucide-react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { LetterAvatar } from "@/components/LetterAvatar";
-import { EntryListItem } from "@/lib/tauri";
+import { EntryListItem, vaultHasFaceId } from "@/lib/tauri";
+import { FaceScannerModal } from "@/components/FaceScannerModal";
 
 interface AutofillContext {
   target_hwnd: number;
@@ -26,6 +24,9 @@ export function PopupApp() {
   const [filling, setFilling] = useState(false);
   const [filledTitle, setFilledTitle] = useState<string | null>(null);
   const [locked, setLocked] = useState(false);
+  const [hasFaceId, setHasFaceId] = useState(false);
+  const [faceModalOpen, setFaceModalOpen] = useState(false);
+  const [pendingFillEntry, setPendingFillEntry] = useState<EntryListItem | null>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
 
   // Load matches from vault
@@ -58,6 +59,7 @@ export function PopupApp() {
         console.error("Failed to get context:", e);
       }
       await loadMatches();
+      vaultHasFaceId().then(setHasFaceId).catch(() => setHasFaceId(false));
     }
     init();
 
@@ -67,6 +69,7 @@ export function PopupApp() {
       setSearchQuery("");
       setFilledTitle(null);
       loadMatches();
+      vaultHasFaceId().then(setHasFaceId).catch(() => setHasFaceId(false));
     });
 
     return () => {
@@ -207,18 +210,35 @@ export function PopupApp() {
               animate={{ opacity: 1 }}
               className="flex flex-col items-center justify-center py-3 gap-2 text-center"
             >
-              <Lock className="w-6 h-6 text-[var(--accent)]" />
-              <div className="text-xs font-medium text-[var(--text)]">Vault is locked</div>
-              <span className="text-[10px] text-[var(--text-dim)]">
-                Unlock HuskBox to autofill
-              </span>
+              <div className="w-8 h-8 rounded-full bg-[var(--accent)]/15 border border-[var(--accent)]/30 flex items-center justify-center text-[var(--accent)]">
+                <Lock className="w-4 h-4" />
+              </div>
+              <div>
+                <div className="text-xs font-semibold text-[var(--text)]">Vault is Locked</div>
+                <div className="text-[10px] text-[var(--text-dim)] mt-0.5">
+                  {hasFaceId ? "Glance at webcam to quick-unlock & fill" : "Unlock HuskBox main app to autofill"}
+                </div>
+              </div>
+              {hasFaceId && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPendingFillEntry(null);
+                    setFaceModalOpen(true);
+                  }}
+                  className="mt-1 px-3.5 py-1.5 rounded-xl text-xs font-semibold bg-[var(--accent)] text-[var(--accent-fg)] hover:opacity-90 active:scale-95 transition flex items-center gap-1.5 shadow-md cursor-pointer"
+                >
+                  <ScanFace className="w-3.5 h-3.5" />
+                  <span>Unlock with Face ID</span>
+                </button>
+              )}
             </motion.div>
           ) : matches.length > 0 ? (
             <motion.div
               key="list"
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
-              className="flex flex-col gap-1 overflow-y-auto max-h-[120px] pr-0.5"
+              className="flex flex-col gap-1 overflow-y-auto max-h-[140px] pr-0.5"
             >
               {matches.slice(0, 3).map((item, idx) => (
                 <div
@@ -230,7 +250,13 @@ export function PopupApp() {
                     }`}
                 >
                   <div className="flex items-center gap-2 overflow-hidden">
-                    <LetterAvatar title={item.title} size="sm" />
+                    <LetterAvatar
+                      title={item.title}
+                      urls={item.url_patterns}
+                      apps={item.app_patterns}
+                      tags={item.tags}
+                      size="sm"
+                    />
                     <div className="truncate">
                       <div className="text-xs font-semibold text-[var(--text)] truncate">
                         {item.title}
@@ -240,17 +266,33 @@ export function PopupApp() {
                       </div>
                     </div>
                   </div>
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      handleFill(item);
-                    }}
-                    className="px-2.5 py-1 rounded-lg text-[10px] font-semibold bg-[var(--accent)] text-[var(--accent-fg)] hover:opacity-90 active:scale-95 transition flex items-center gap-1 shadow-sm shrink-0 cursor-pointer"
-                  >
-                    <span>Fill</span>
-                    <ArrowRight size={10} />
-                  </button>
+                  <div className="flex items-center gap-1 shrink-0">
+                    {hasFaceId && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setPendingFillEntry(item);
+                          setFaceModalOpen(true);
+                        }}
+                        title="Verify Face & Fill"
+                        className="p-1 rounded-lg text-[var(--text-dim)] hover:text-[var(--accent)] hover:bg-[var(--accent)]/10 transition cursor-pointer"
+                      >
+                        <ScanFace className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleFill(item);
+                      }}
+                      className="px-2.5 py-1 rounded-lg text-[10px] font-semibold bg-[var(--accent)] text-[var(--accent-fg)] hover:opacity-90 active:scale-95 transition flex items-center gap-1 shadow-sm shrink-0 cursor-pointer"
+                    >
+                      <span>Fill</span>
+                      <ArrowRight size={10} />
+                    </button>
+                  </div>
                 </div>
               ))}
             </motion.div>
@@ -285,6 +327,34 @@ export function PopupApp() {
         <span>↑↓ Navigate · Enter Fill</span>
         <span>Esc Close</span>
       </div>
+
+      {/* Face ID Biometric Autofill / Quick Unlock Modal */}
+      <FaceScannerModal
+        isOpen={faceModalOpen}
+        mode="verify"
+        compact={true}
+        title={pendingFillEntry ? "Face ID Autofill" : "Face ID Quick Unlock"}
+        description={
+          pendingFillEntry
+            ? `Glance at camera to authorize autofill into ${targetLabel}`
+            : "Glance at camera to unlock vault."
+        }
+        onClose={() => {
+          setFaceModalOpen(false);
+          setPendingFillEntry(null);
+        }}
+        onSuccess={() => {
+          setFaceModalOpen(false);
+          setLocked(false);
+          if (pendingFillEntry) {
+            const entryToFill = pendingFillEntry;
+            setPendingFillEntry(null);
+            handleFill(entryToFill);
+          } else {
+            loadMatches();
+          }
+        }}
+      />
     </motion.div>
   );
 }
