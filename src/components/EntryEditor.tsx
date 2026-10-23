@@ -1,9 +1,30 @@
-// components/EntryEditor.tsx — Slide-over or modal form to create/edit an entry
-// UI_DESIGN.md: slide-over panel, inline generator button, URL/app patterns as chips, letter avatar
+// components/EntryEditor.tsx — Modern, centered modal dialog to create/edit vault entries
+// UI_DESIGN.md: balanced centered popup, sticky header/footer, inline generator, offline company presets
 
 import { useState, useEffect, useMemo, useRef } from "react";
 import { motion, AnimatePresence } from "framer-motion";
-import { X, Save, Eye, EyeOff, Dna, Star, Plus, Globe, AppWindow, Tag, FileText, Sparkles, ChevronDown, Check, Search } from "lucide-react";
+import {
+  X,
+  Save,
+  Eye,
+  EyeOff,
+  Dna,
+  Star,
+  Plus,
+  Globe,
+  AppWindow,
+  Tag,
+  FileText,
+  Sparkles,
+  ChevronDown,
+  ChevronUp,
+  Check,
+  Search,
+  KeyRound,
+  CreditCard,
+  User,
+  Shield,
+} from "lucide-react";
 import { LetterAvatar } from "./LetterAvatar";
 import { CompanyLogo } from "./CompanyLogo";
 import { GeneratorModal } from "./GeneratorModal";
@@ -13,11 +34,20 @@ import type { EntryDraft, Entry } from "@/lib/tauri";
 interface EntryEditorProps {
   isOpen: boolean;
   initialEntry?: Entry | null;
+  defaultType?: "login" | "secure_note" | "card" | "identity";
+  defaultPassword?: string;
   onClose: () => void;
   onSave: (draft: EntryDraft) => Promise<void>;
 }
 
-export function EntryEditor({ isOpen, initialEntry, onClose, onSave }: EntryEditorProps) {
+export function EntryEditor({
+  isOpen,
+  initialEntry,
+  defaultType,
+  defaultPassword,
+  onClose,
+  onSave,
+}: EntryEditorProps) {
   const [entryType, setEntryType] = useState<"login" | "secure_note" | "card" | "identity">("login");
   const [title, setTitle] = useState("");
   const [username, setUsername] = useState("");
@@ -32,8 +62,20 @@ export function EntryEditor({ isOpen, initialEntry, onClose, onSave }: EntryEdit
   const [tagInput, setTagInput] = useState("");
   const [favorite, setFavorite] = useState(false);
 
+  // Card specific helper state
+  const [cardNumber, setCardNumber] = useState("");
+  const [cardholder, setCardholder] = useState("");
+  const [cardExp, setCardExp] = useState("");
+  const [cardCvv, setCardCvv] = useState("");
+
+  // Identity specific helper state
+  const [identityEmail, setIdentityEmail] = useState("");
+  const [identityPhone, setIdentityPhone] = useState("");
+  const [identityAddress, setIdentityAddress] = useState("");
+
   const [saving, setSaving] = useState(false);
   const [generatorOpen, setGeneratorOpen] = useState(false);
+  const [showMoreDetails, setShowMoreDetails] = useState(false);
 
   // Company Presets state
   const [selectedPreset, setSelectedPreset] = useState<ServicePreset | null>(null);
@@ -41,7 +83,7 @@ export function EntryEditor({ isOpen, initialEntry, onClose, onSave }: EntryEdit
   const [presetSearch, setPresetSearch] = useState("");
   const usernameInputRef = useRef<HTMLInputElement>(null);
 
-  // Sync state when editing or opening
+  // Synchronize state when opening or editing
   useEffect(() => {
     if (initialEntry) {
       setEntryType(initialEntry.entry_type);
@@ -54,25 +96,50 @@ export function EntryEditor({ isOpen, initialEntry, onClose, onSave }: EntryEdit
       setTags(initialEntry.tags || []);
       setFavorite(initialEntry.favorite || false);
       setSelectedPreset(null);
+
+      // Parse card or identity fields if stored in notes/structured format
+      if (initialEntry.entry_type === "card") {
+        setCardholder(initialEntry.username || "");
+      }
+
+      // If existing entry has notes, tags, or desktop apps, expand additional details by default
+      if (
+        (initialEntry.notes && initialEntry.notes.trim().length > 0) ||
+        (initialEntry.tags && initialEntry.tags.length > 0) ||
+        (initialEntry.app_patterns && initialEntry.app_patterns.length > 0)
+      ) {
+        setShowMoreDetails(true);
+      } else {
+        setShowMoreDetails(false);
+      }
     } else {
-      setEntryType("login");
+      setEntryType(defaultType || "login");
       setTitle("");
       setUsername("");
-      setPassword("");
+      setPassword(defaultPassword || "");
       setUrls([]);
       setApps([]);
       setNotes("");
       setTags([]);
       setFavorite(false);
       setSelectedPreset(null);
+      setCardNumber("");
+      setCardholder("");
+      setCardExp("");
+      setCardCvv("");
+      setIdentityEmail("");
+      setIdentityPhone("");
+      setIdentityAddress("");
+      setShowMoreDetails(false);
     }
+
     setUrlInput("");
     setAppInput("");
     setTagInput("");
-    setShowPassword(false);
+    setShowPassword(!!defaultPassword);
     setShowAllPresetsModal(false);
     setPresetSearch("");
-  }, [initialEntry, isOpen]);
+  }, [initialEntry, isOpen, defaultType, defaultPassword]);
 
   const applyPreset = (preset: ServicePreset) => {
     setSelectedPreset(preset);
@@ -103,6 +170,10 @@ export function EntryEditor({ isOpen, initialEntry, onClose, onSave }: EntryEdit
     setTimeout(() => {
       usernameInputRef.current?.focus();
     }, 50);
+  };
+
+  const removePreset = () => {
+    setSelectedPreset(null);
   };
 
   const filteredPresets = useMemo(() => {
@@ -146,15 +217,40 @@ export function EntryEditor({ isOpen, initialEntry, onClose, onSave }: EntryEdit
 
     setSaving(true);
     try {
+      let finalUsername = username.trim() || undefined;
+      let finalNotes = notes.trim() || undefined;
+
+      // Handle card fields format
+      if (entryType === "card") {
+        finalUsername = cardholder.trim() || undefined;
+        const cardMeta: string[] = [];
+        if (cardNumber) cardMeta.push(`Card Number: ${cardNumber}`);
+        if (cardExp) cardMeta.push(`Expires: ${cardExp}`);
+        if (cardCvv) cardMeta.push(`CVV: ${cardCvv}`);
+        if (notes.trim()) cardMeta.push(`\nNotes:\n${notes.trim()}`);
+        if (cardMeta.length > 0) {
+          finalNotes = cardMeta.join("\n");
+        }
+      } else if (entryType === "identity") {
+        const idMeta: string[] = [];
+        if (identityEmail) idMeta.push(`Email: ${identityEmail}`);
+        if (identityPhone) idMeta.push(`Phone: ${identityPhone}`);
+        if (identityAddress) idMeta.push(`Address: ${identityAddress}`);
+        if (notes.trim()) idMeta.push(`\nNotes:\n${notes.trim()}`);
+        if (idMeta.length > 0) {
+          finalNotes = idMeta.join("\n");
+        }
+      }
+
       const draft: EntryDraft = {
         id: initialEntry ? initialEntry.id : undefined,
         entry_type: entryType,
         title: title.trim(),
-        username: username.trim() || undefined,
+        username: finalUsername,
         password: password ? password : undefined,
         url_patterns: urls,
         app_patterns: apps,
-        notes: notes.trim() || undefined,
+        notes: finalNotes,
         tags,
         favorite,
       };
@@ -168,55 +264,88 @@ export function EntryEditor({ isOpen, initialEntry, onClose, onSave }: EntryEdit
     }
   };
 
+  // Header Avatar renderer: displays company logo if preset chosen, or letter avatar if title typed,
+  // or a crisp category icon badge if brand new (NO ugly random "N" avatar)
+  const renderHeaderIcon = () => {
+    if (selectedPreset) {
+      return <CompanyLogo presetId={selectedPreset.id} size="md" />;
+    }
+    if (title.trim()) {
+      return (
+        <LetterAvatar
+          title={title}
+          urls={urls}
+          apps={apps}
+          tags={tags}
+          size="md"
+        />
+      );
+    }
+    const iconMap = {
+      login: KeyRound,
+      secure_note: FileText,
+      card: CreditCard,
+      identity: User,
+    };
+    const IconComponent = iconMap[entryType] || KeyRound;
+
+    return (
+      <div className="w-9 h-9 rounded-xl bg-[var(--accent)]/15 text-[var(--accent)] border border-[var(--accent)]/30 flex items-center justify-center shrink-0 shadow-sm">
+        <IconComponent className="w-5 h-5" />
+      </div>
+    );
+  };
+
+  const popularPresets = useMemo(() => {
+    return SERVICE_PRESETS.slice(0, 6);
+  }, []);
+
   return (
     <>
       <AnimatePresence>
         {isOpen && (
-          <div className="fixed inset-0 z-40 flex items-center justify-center p-4 sm:p-6">
-            {/* Backdrop */}
+          <div className="fixed inset-0 z-40 flex items-center justify-center p-3 sm:p-5">
+            {/* Elegant, balanced backdrop */}
             <motion.div
-              className="fixed inset-0 bg-black/65 backdrop-blur-md"
+              className="fixed inset-0 bg-black/50 backdrop-blur-sm"
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
               exit={{ opacity: 0 }}
               onClick={onClose}
             />
 
-            {/* Centered Modal Card */}
+            {/* Centered Modal Card: Fixed Header, Scrollable Body, Fixed Sticky Footer */}
             <motion.div
-              initial={{ opacity: 0, scale: 0.95, y: 14 }}
+              initial={{ opacity: 0, scale: 0.96, y: 12 }}
               animate={{ opacity: 1, scale: 1, y: 0 }}
-              exit={{ opacity: 0, scale: 0.95, y: 14 }}
+              exit={{ opacity: 0, scale: 0.96, y: 12 }}
               transition={{ duration: 0.2, ease: "easeOut" }}
-              className="w-full max-w-2xl max-h-[90vh] glass-card border border-[var(--border)] rounded-3xl shadow-2xl relative z-10 flex flex-col bg-[var(--bg-elev)] text-[var(--text)] overflow-hidden"
+              className="w-full max-w-[560px] max-h-[88vh] glass-card border border-[var(--border)] rounded-2xl shadow-2xl relative z-10 flex flex-col bg-[var(--bg-elev)] text-[var(--text)] overflow-hidden"
             >
-              {/* Header */}
-              <div className="flex items-center justify-between px-6 py-4.5 border-b border-[var(--border)] shrink-0 bg-[var(--bg)]/40">
-                <div className="flex items-center gap-3">
-                  <LetterAvatar
-                    title={title || "New"}
-                    urls={urls}
-                    apps={apps}
-                    tags={tags}
-                    presetId={selectedPreset?.id}
-                    size="md"
-                  />
-                  <div>
-                    <h2 className="text-base font-bold leading-tight">
+              {/* ── Fixed Header (Always visible) ─────────────────────────────────── */}
+              <div className="flex items-center justify-between px-6 py-4 border-b border-[var(--border)] shrink-0 bg-[var(--bg)]/40">
+                <div className="flex items-center gap-3 min-w-0">
+                  {renderHeaderIcon()}
+                  <div className="truncate">
+                    <h2 className="text-sm sm:text-base font-bold leading-tight truncate">
                       {initialEntry ? "Edit Vault Item" : "New Vault Item"}
                     </h2>
-                    <p className="text-xs text-[var(--text-dim)]">
-                      {initialEntry ? "Update encrypted item details" : "Add credentials to your offline encrypted vault"}
+                    <p className="text-[11px] text-[var(--text-dim)] truncate mt-0.5">
+                      {selectedPreset
+                        ? `Auto-configured for ${selectedPreset.name}`
+                        : "Encrypted offline with ChaCha20-Poly1305"}
                     </p>
                   </div>
                 </div>
 
-                <div className="flex items-center gap-2">
+                <div className="flex items-center gap-1.5 shrink-0 ml-3">
                   <button
                     type="button"
                     onClick={() => setFavorite(!favorite)}
                     className={`p-2 rounded-xl transition cursor-pointer ${
-                      favorite ? "text-[var(--warning)] bg-[var(--warning)]/15 border border-[var(--warning)]/30" : "text-[var(--text-dim)] hover:bg-[var(--bg-hover)]"
+                      favorite
+                        ? "text-[var(--warning)] bg-[var(--warning)]/15 border border-[var(--warning)]/30"
+                        : "text-[var(--text-dim)] hover:text-[var(--text)] hover:bg-[var(--bg-hover)]"
                     }`}
                     title={favorite ? "Favorited" : "Add to favorites"}
                   >
@@ -233,303 +362,536 @@ export function EntryEditor({ isOpen, initialEntry, onClose, onSave }: EntryEdit
                 </div>
               </div>
 
-              {/* Form Content */}
-              <form onSubmit={handleSubmit} className="flex-1 overflow-y-auto p-6 flex flex-col gap-5">
-                {/* Type Selection */}
-                <div className="flex p-1 rounded-xl bg-[var(--bg)] border border-[var(--border)] text-xs">
-                  {(["login", "secure_note", "card", "identity"] as const).map((t) => (
-                    <button
-                      key={t}
-                      type="button"
-                      onClick={() => setEntryType(t)}
-                      className={`flex-1 py-1.5 rounded-lg capitalize font-medium transition ${
-                        entryType === t
-                          ? "bg-[var(--bg-elev)] text-[var(--text)] shadow-sm"
-                          : "text-[var(--text-dim)] hover:text-[var(--text)]"
-                      }`}
-                    >
-                      {t.replace("_", " ")}
-                    </button>
-                  ))}
-                </div>
+              {/* ── Form wrapper with scrollable fields & fixed footer ─────────── */}
+              <form onSubmit={handleSubmit} className="flex flex-col flex-1 min-h-0 overflow-hidden">
+                {/* ── Scrollable Body Area ────────────────────────────────────────── */}
+                <div className="flex-1 overflow-y-auto px-6 py-4.5 space-y-4">
+                  {/* Segmented Type Selector */}
+                  <div className="flex p-1 rounded-xl bg-[var(--bg)] border border-[var(--border)] text-xs">
+                    {(
+                      [
+                        { id: "login", label: "Login", icon: KeyRound },
+                        { id: "secure_note", label: "Note", icon: FileText },
+                        { id: "card", label: "Card", icon: CreditCard },
+                        { id: "identity", label: "Identity", icon: User },
+                      ] as const
+                    ).map((t) => {
+                      const Icon = t.icon;
+                      const isActive = entryType === t.id;
+                      return (
+                        <button
+                          key={t.id}
+                          type="button"
+                          onClick={() => setEntryType(t.id)}
+                          className={`flex-1 py-1.5 rounded-lg flex items-center justify-center gap-1.5 font-medium transition cursor-pointer ${
+                            isActive
+                              ? "bg-[var(--bg-elev)] text-[var(--text)] shadow-sm font-semibold border border-[var(--border)]/60"
+                              : "text-[var(--text-dim)] hover:text-[var(--text)]"
+                          }`}
+                        >
+                          <Icon className="w-3.5 h-3.5" />
+                          <span>{t.label}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
 
-                {/* Popular Company Presets */}
-                {entryType === "login" && (
-                  <div className="flex flex-col gap-2 p-3 rounded-2xl bg-[var(--bg)] border border-[var(--border)]">
-                    <div className="flex items-center justify-between">
-                      <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--text)]">
-                        <Sparkles className="w-3.5 h-3.5 text-[var(--accent)]" />
-                        <span>Company Presets</span>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => setShowAllPresetsModal(true)}
-                        className="text-[11px] text-[var(--accent)] hover:underline font-medium flex items-center gap-1 cursor-pointer"
-                      >
-                        <span>All Presets ({SERVICE_PRESETS.length})</span>
-                        <ChevronDown className="w-3 h-3" />
-                      </button>
-                    </div>
-
-                    {/* Quick popular chips */}
-                    <div className="flex items-center gap-1.5 overflow-x-auto pb-1 no-scrollbar pt-1">
-                      {SERVICE_PRESETS.slice(0, 8).map((preset) => {
-                        const isSelected = selectedPreset?.id === preset.id;
-                        return (
-                          <button
-                            key={preset.id}
-                            type="button"
-                            onClick={() => applyPreset(preset)}
-                            className={`flex items-center gap-1.5 px-2.5 py-1 rounded-xl text-xs font-medium whitespace-nowrap transition cursor-pointer shrink-0 border ${
-                              isSelected
-                                ? "bg-[var(--accent)]/15 border-[var(--accent)] text-[var(--text)] shadow-sm"
-                                : "bg-[var(--bg-elev)] border-[var(--border)] hover:bg-[var(--bg-hover)] text-[var(--text-dim)] hover:text-[var(--text)]"
-                            }`}
-                          >
-                            <CompanyLogo presetId={preset.id} size="xs" />
-                            <span>{preset.name}</span>
-                          </button>
-                        );
-                      })}
-                    </div>
-
-                    {/* If a preset was applied */}
-                    {selectedPreset && (
-                      <div className="flex items-center justify-between pt-1 border-t border-[var(--border)]/40 text-[10px] text-[var(--success)]">
-                        <span className="flex items-center gap-1">
-                          <Check className="w-3 h-3" />
-                          <span>Auto-filled URLs & desktop apps for {selectedPreset.name}</span>
-                        </span>
+                  {/* ── Quick Company Presets (Login Only) ───────────────────────── */}
+                  {entryType === "login" && (
+                    <div className="rounded-xl p-3 bg-[var(--bg)]/70 border border-[var(--border)] flex flex-col gap-2">
+                      <div className="flex items-center justify-between text-xs">
+                        <div className="flex items-center gap-1.5 font-semibold text-[var(--text)]">
+                          <Sparkles className="w-3.5 h-3.5 text-[var(--accent)]" />
+                          <span>Quick Templates</span>
+                        </div>
                         <button
                           type="button"
-                          onClick={() => setSelectedPreset(null)}
-                          className="text-[var(--text-dim)] hover:text-[var(--text)] underline cursor-pointer"
+                          onClick={() => setShowAllPresetsModal(true)}
+                          className="text-[11px] text-[var(--accent)] hover:underline font-medium flex items-center gap-1 cursor-pointer"
                         >
-                          Clear preset
+                          <span>All 31 Templates</span>
+                          <ChevronDown className="w-3 h-3" />
                         </button>
                       </div>
-                    )}
-                  </div>
-                )}
 
-                {/* Title & Username (2-column grid for balanced centered modal) */}
-                <div className={`grid gap-4 ${entryType !== "secure_note" ? "grid-cols-1 sm:grid-cols-2" : "grid-cols-1"}`}>
-                  <div className="flex flex-col gap-1.5">
-                    <label className="text-xs font-medium text-[var(--text-dim)]">Title *</label>
-                    <input
-                      type="text"
-                      required
-                      value={title}
-                      onChange={(e) => setTitle(e.target.value)}
-                      placeholder="e.g. GitHub, Google, Amazon..."
-                      className="px-3.5 py-2.5 rounded-xl bg-[var(--bg)] border border-[var(--border)] text-sm focus:outline-none focus:border-[var(--accent)] transition"
-                    />
-                  </div>
+                      {/* 6 Clean popular presets in a neat wrapped row */}
+                      <div className="flex items-center gap-1.5 flex-wrap pt-0.5">
+                        {popularPresets.map((preset) => {
+                          const isSelected = selectedPreset?.id === preset.id;
+                          return (
+                            <button
+                              key={preset.id}
+                              type="button"
+                              onClick={() => applyPreset(preset)}
+                              className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium transition cursor-pointer border ${
+                                isSelected
+                                  ? "bg-[var(--accent)]/20 border-[var(--accent)] text-[var(--text)] shadow-sm"
+                                  : "bg-[var(--bg-elev)] border-[var(--border)] hover:bg-[var(--bg-hover)] text-[var(--text-dim)] hover:text-[var(--text)]"
+                              }`}
+                            >
+                              <CompanyLogo presetId={preset.id} size="xs" />
+                              <span>{preset.name}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
 
-                  {entryType !== "secure_note" && (
-                    <div className="flex flex-col gap-1.5">
-                      <label className="text-xs font-medium text-[var(--text-dim)]">Username / Email</label>
-                      <input
-                        ref={usernameInputRef}
-                        type="text"
-                        value={username}
-                        onChange={(e) => setUsername(e.target.value)}
-                        placeholder={selectedPreset?.placeholderUsername || "user@example.com"}
-                        className="px-3.5 py-2.5 rounded-xl bg-[var(--bg)] border border-[var(--border)] text-sm focus:outline-none focus:border-[var(--accent)] transition"
-                      />
-                    </div>
-                  )}
-                </div>
-
-                {/* Password with Generator */}
-                {entryType !== "secure_note" && (
-                  <div className="flex flex-col gap-1.5">
-                    <div className="flex items-center justify-between">
-                      <label className="text-xs font-medium text-[var(--text-dim)]">
-                        {initialEntry ? "New Password (leave blank to keep current)" : "Password"}
-                      </label>
-                      <button
-                        type="button"
-                        onClick={() => setGeneratorOpen(true)}
-                        className="text-xs text-[var(--accent)] hover:underline flex items-center gap-1 font-medium"
-                      >
-                        <Dna className="w-3.5 h-3.5" />
-                        <span>Generate</span>
-                      </button>
-                    </div>
-
-                    <div className="relative">
-                      <input
-                        type={showPassword ? "text" : "password"}
-                        value={password}
-                        onChange={(e) => setPassword(e.target.value)}
-                        placeholder={initialEntry ? "••••••••••••" : "Enter password"}
-                        className="w-full px-3.5 py-2 rounded-xl bg-[var(--bg)] border border-[var(--border)] text-sm font-mono pr-10 focus:outline-none focus:border-[var(--accent)]"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => setShowPassword(!showPassword)}
-                        className="absolute right-3 top-1/2 -translate-y-1/2 text-[var(--text-dim)] hover:text-[var(--text)] transition"
-                      >
-                        {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                      </button>
-                    </div>
-                  </div>
-                )}
-
-                {/* Website / URLs for autofill matching */}
-                <div className="flex flex-col gap-1.5">
-                  <label className="text-xs font-medium text-[var(--text-dim)] flex items-center gap-1.5">
-                    <Globe className="w-3.5 h-3.5" />
-                    <span>Website URLs (for autofill matching)</span>
-                  </label>
-                  <div className="flex gap-2">
-                    <input
-                      type="text"
-                      value={urlInput}
-                      onChange={(e) => setUrlInput(e.target.value)}
-                      onKeyDown={(e) => e.key === "Enter" && (e.preventDefault(), handleAddUrl())}
-                      placeholder="e.g. github.com"
-                      className="flex-1 px-3.5 py-2 rounded-xl bg-[var(--bg)] border border-[var(--border)] text-xs focus:outline-none focus:border-[var(--accent)]"
-                    />
-                    <button
-                      type="button"
-                      onClick={handleAddUrl}
-                      className="px-3 py-2 rounded-xl text-xs bg-[var(--bg-hover)] border border-[var(--border)] hover:bg-[var(--bg)] transition"
-                    >
-                      <Plus className="w-4 h-4" />
-                    </button>
-                  </div>
-                  {urls.length > 0 && (
-                    <div className="flex flex-wrap gap-1.5 mt-1">
-                      {urls.map((u, i) => (
-                        <span
-                          key={i}
-                          className="px-2.5 py-1 rounded-lg bg-[var(--bg)] border border-[var(--border)] text-xs flex items-center gap-1.5"
-                        >
-                          <span>{u}</span>
+                      {/* Active Preset Notification Banner */}
+                      {selectedPreset && (
+                        <div className="flex items-center justify-between pt-1.5 mt-0.5 border-t border-[var(--border)]/50 text-[11px] text-[var(--success)]">
+                          <span className="flex items-center gap-1.5 truncate">
+                            <Check className="w-3.5 h-3.5 shrink-0" />
+                            <span className="truncate">
+                              Auto-filled URLs & processes for {selectedPreset.name}
+                            </span>
+                          </span>
                           <button
                             type="button"
-                            onClick={() => setUrls(urls.filter((_, idx) => idx !== i))}
-                            className="text-[var(--text-dim)] hover:text-danger"
+                            onClick={removePreset}
+                            className="text-[var(--text-dim)] hover:text-[var(--text)] underline text-[10px] shrink-0 ml-2 cursor-pointer"
                           >
-                            ×
+                            Clear
                           </button>
-                        </span>
-                      ))}
+                        </div>
+                      )}
                     </div>
                   )}
-                </div>
 
-                {/* App Patterns */}
-                <div className="flex flex-col gap-1.5">
-                  <label className="text-xs font-medium text-[var(--text-dim)] flex items-center gap-1.5">
-                    <AppWindow className="w-3.5 h-3.5" />
-                    <span>Desktop App Exe (for native app autofill)</span>
-                  </label>
-                  <div className="flex gap-2">
-                    <input
-                      type="text"
-                      value={appInput}
-                      onChange={(e) => setAppInput(e.target.value)}
-                      onKeyDown={(e) => e.key === "Enter" && (e.preventDefault(), handleAddApp())}
-                      placeholder="e.g. slack.exe, discord.exe"
-                      className="flex-1 px-3.5 py-2 rounded-xl bg-[var(--bg)] border border-[var(--border)] text-xs focus:outline-none focus:border-[var(--accent)]"
-                    />
-                    <button
-                      type="button"
-                      onClick={handleAddApp}
-                      className="px-3 py-2 rounded-xl text-xs bg-[var(--bg-hover)] border border-[var(--border)] hover:bg-[var(--bg)] transition"
-                    >
-                      <Plus className="w-4 h-4" />
-                    </button>
-                  </div>
-                  {apps.length > 0 && (
-                    <div className="flex flex-wrap gap-1.5 mt-1">
-                      {apps.map((a, i) => (
-                        <span
-                          key={i}
-                          className="px-2.5 py-1 rounded-lg bg-[var(--bg)] border border-[var(--border)] text-xs flex items-center gap-1.5"
-                        >
-                          <span>{a}</span>
+                  {/* ── TYPE: LOGIN FIELDS ───────────────────────────────────────── */}
+                  {entryType === "login" && (
+                    <>
+                      {/* Title & Username */}
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                        <div className="flex flex-col gap-1.5">
+                          <label className="text-xs font-semibold text-[var(--text-dim)]">
+                            Title <span className="text-[var(--accent)]">*</span>
+                          </label>
+                          <input
+                            type="text"
+                            required
+                            value={title}
+                            onChange={(e) => setTitle(e.target.value)}
+                            placeholder="e.g. GitHub, Google, Amazon..."
+                            className="px-3.5 py-2 rounded-xl bg-[var(--bg)] border border-[var(--border)] text-sm text-[var(--text)] placeholder-[var(--text-dim)]/50 focus:outline-none focus:border-[var(--accent)] transition"
+                          />
+                        </div>
+
+                        <div className="flex flex-col gap-1.5">
+                          <label className="text-xs font-semibold text-[var(--text-dim)]">
+                            Username / Email
+                          </label>
+                          <input
+                            ref={usernameInputRef}
+                            type="text"
+                            value={username}
+                            onChange={(e) => setUsername(e.target.value)}
+                            placeholder={selectedPreset?.placeholderUsername || "user@example.com"}
+                            className="px-3.5 py-2 rounded-xl bg-[var(--bg)] border border-[var(--border)] text-sm text-[var(--text)] placeholder-[var(--text-dim)]/50 focus:outline-none focus:border-[var(--accent)] transition"
+                          />
+                        </div>
+                      </div>
+
+                      {/* Password with generator button */}
+                      <div className="flex flex-col gap-1.5">
+                        <div className="flex items-center justify-between">
+                          <label className="text-xs font-semibold text-[var(--text-dim)]">
+                            {initialEntry ? "Password (leave blank to keep current)" : "Password"}
+                          </label>
                           <button
                             type="button"
-                            onClick={() => setApps(apps.filter((_, idx) => idx !== i))}
-                            className="text-[var(--text-dim)] hover:text-danger"
+                            onClick={() => setGeneratorOpen(true)}
+                            className="text-xs text-[var(--accent)] hover:underline flex items-center gap-1 font-medium cursor-pointer"
                           >
-                            ×
+                            <Dna className="w-3.5 h-3.5" />
+                            <span>Generate Password</span>
                           </button>
-                        </span>
-                      ))}
-                    </div>
-                  )}
-                </div>
+                        </div>
 
-                {/* Notes */}
-                <div className="flex flex-col gap-1.5">
-                  <label className="text-xs font-medium text-[var(--text-dim)] flex items-center gap-1.5">
-                    <FileText className="w-3.5 h-3.5" />
-                    <span>Secure Notes</span>
-                  </label>
-                  <textarea
-                    rows={4}
-                    value={notes}
-                    onChange={(e) => setNotes(e.target.value)}
-                    placeholder="Encrypted notes, recovery codes, or security questions..."
-                    className="px-3.5 py-2.5 rounded-xl bg-[var(--bg)] border border-[var(--border)] text-xs focus:outline-none focus:border-[var(--accent)] resize-none"
-                  />
-                </div>
-
-                {/* Tags */}
-                <div className="flex flex-col gap-1.5">
-                  <label className="text-xs font-medium text-[var(--text-dim)] flex items-center gap-1.5">
-                    <Tag className="w-3.5 h-3.5" />
-                    <span>Tags</span>
-                  </label>
-                  <div className="flex gap-2">
-                    <input
-                      type="text"
-                      value={tagInput}
-                      onChange={(e) => setTagInput(e.target.value)}
-                      onKeyDown={(e) => e.key === "Enter" && (e.preventDefault(), handleAddTag())}
-                      placeholder="Add tag and press Enter"
-                      className="flex-1 px-3.5 py-2 rounded-xl bg-[var(--bg)] border border-[var(--border)] text-xs focus:outline-none focus:border-[var(--accent)]"
-                    />
-                    <button
-                      type="button"
-                      onClick={handleAddTag}
-                      className="px-3 py-2 rounded-xl text-xs bg-[var(--bg-hover)] border border-[var(--border)] hover:bg-[var(--bg)] transition"
-                    >
-                      <Plus className="w-4 h-4" />
-                    </button>
-                  </div>
-                  {tags.length > 0 && (
-                    <div className="flex flex-wrap gap-1.5 mt-1">
-                      {tags.map((t, i) => (
-                        <span
-                          key={i}
-                          className="px-2.5 py-1 rounded-lg bg-[var(--accent)]/10 text-[var(--accent)] border border-[var(--accent)]/20 text-xs flex items-center gap-1.5"
-                        >
-                          <span>#{t}</span>
+                        <div className="relative">
+                          <input
+                            type={showPassword ? "text" : "password"}
+                            value={password}
+                            onChange={(e) => setPassword(e.target.value)}
+                            placeholder={initialEntry ? "••••••••••••" : "Enter or generate password"}
+                            className="w-full px-3.5 py-2 rounded-xl bg-[var(--bg)] border border-[var(--border)] text-sm font-mono pr-10 text-[var(--text)] placeholder-[var(--text-dim)]/50 focus:outline-none focus:border-[var(--accent)]"
+                          />
                           <button
                             type="button"
-                            onClick={() => setTags(tags.filter((_, idx) => idx !== i))}
-                            className="opacity-70 hover:opacity-100"
+                            onClick={() => setShowPassword(!showPassword)}
+                            className="absolute right-3 top-1/2 -translate-y-1/2 text-[var(--text-dim)] hover:text-[var(--text)] transition cursor-pointer"
+                            aria-label={showPassword ? "Hide password" : "Show password"}
                           >
-                            ×
+                            {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                           </button>
-                        </span>
-                      ))}
+                        </div>
+                      </div>
+
+                      {/* Website URLs */}
+                      <div className="flex flex-col gap-1.5">
+                        <label className="text-xs font-semibold text-[var(--text-dim)] flex items-center gap-1.5">
+                          <Globe className="w-3.5 h-3.5" />
+                          <span>Website URL (for browser autofill matching)</span>
+                        </label>
+                        <div className="flex gap-2">
+                          <input
+                            type="text"
+                            value={urlInput}
+                            onChange={(e) => setUrlInput(e.target.value)}
+                            onKeyDown={(e) => e.key === "Enter" && (e.preventDefault(), handleAddUrl())}
+                            placeholder="e.g. https://github.com/login"
+                            className="flex-1 px-3.5 py-2 rounded-xl bg-[var(--bg)] border border-[var(--border)] text-xs text-[var(--text)] placeholder-[var(--text-dim)]/50 focus:outline-none focus:border-[var(--accent)]"
+                          />
+                          <button
+                            type="button"
+                            onClick={handleAddUrl}
+                            className="px-3 py-2 rounded-xl text-xs bg-[var(--bg)] border border-[var(--border)] hover:bg-[var(--bg-hover)] text-[var(--text)] transition cursor-pointer"
+                            title="Add URL pattern"
+                          >
+                            <Plus className="w-4 h-4" />
+                          </button>
+                        </div>
+                        {urls.length > 0 && (
+                          <div className="flex flex-wrap gap-1.5 mt-1">
+                            {urls.map((u, i) => (
+                              <span
+                                key={i}
+                                className="px-2.5 py-1 rounded-lg bg-[var(--bg)] border border-[var(--border)] text-xs flex items-center gap-1.5 text-[var(--text)]"
+                              >
+                                <span className="truncate max-w-[320px]">{u}</span>
+                                <button
+                                  type="button"
+                                  onClick={() => setUrls(urls.filter((_, idx) => idx !== i))}
+                                  className="text-[var(--text-dim)] hover:text-danger cursor-pointer ml-1"
+                                >
+                                  ×
+                                </button>
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    </>
+                  )}
+
+                  {/* ── TYPE: SECURE NOTE FIELDS ─────────────────────────────────── */}
+                  {entryType === "secure_note" && (
+                    <div className="space-y-3.5">
+                      <div className="flex flex-col gap-1.5">
+                        <label className="text-xs font-semibold text-[var(--text-dim)]">
+                          Note Title <span className="text-[var(--accent)]">*</span>
+                        </label>
+                        <input
+                          type="text"
+                          required
+                          value={title}
+                          onChange={(e) => setTitle(e.target.value)}
+                          placeholder="e.g. WiFi Password, Server SSH Key, Recovery Phrases..."
+                          className="px-3.5 py-2 rounded-xl bg-[var(--bg)] border border-[var(--border)] text-sm text-[var(--text)] placeholder-[var(--text-dim)]/50 focus:outline-none focus:border-[var(--accent)]"
+                        />
+                      </div>
+
+                      <div className="flex flex-col gap-1.5">
+                        <label className="text-xs font-semibold text-[var(--text-dim)] flex items-center gap-1.5">
+                          <FileText className="w-3.5 h-3.5" />
+                          <span>Encrypted Note Content</span>
+                        </label>
+                        <textarea
+                          rows={6}
+                          value={notes}
+                          onChange={(e) => setNotes(e.target.value)}
+                          placeholder="Type or paste your sensitive secure notes here..."
+                          className="px-3.5 py-2.5 rounded-xl bg-[var(--bg)] border border-[var(--border)] text-xs font-mono text-[var(--text)] placeholder-[var(--text-dim)]/50 focus:outline-none focus:border-[var(--accent)] resize-none"
+                        />
+                      </div>
                     </div>
                   )}
+
+                  {/* ── TYPE: CARD FIELDS ────────────────────────────────────────── */}
+                  {entryType === "card" && (
+                    <div className="space-y-3.5">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                        <div className="flex flex-col gap-1.5">
+                          <label className="text-xs font-semibold text-[var(--text-dim)]">
+                            Card Name <span className="text-[var(--accent)]">*</span>
+                          </label>
+                          <input
+                            type="text"
+                            required
+                            value={title}
+                            onChange={(e) => setTitle(e.target.value)}
+                            placeholder="e.g. Personal Chase Sapphire"
+                            className="px-3.5 py-2 rounded-xl bg-[var(--bg)] border border-[var(--border)] text-sm text-[var(--text)] placeholder-[var(--text-dim)]/50 focus:outline-none focus:border-[var(--accent)]"
+                          />
+                        </div>
+
+                        <div className="flex flex-col gap-1.5">
+                          <label className="text-xs font-semibold text-[var(--text-dim)]">
+                            Cardholder Name
+                          </label>
+                          <input
+                            type="text"
+                            value={cardholder}
+                            onChange={(e) => setCardholder(e.target.value)}
+                            placeholder="Name on card"
+                            className="px-3.5 py-2 rounded-xl bg-[var(--bg)] border border-[var(--border)] text-sm text-[var(--text)] placeholder-[var(--text-dim)]/50 focus:outline-none focus:border-[var(--accent)]"
+                          />
+                        </div>
+                      </div>
+
+                      <div className="flex flex-col gap-1.5">
+                        <label className="text-xs font-semibold text-[var(--text-dim)] flex items-center gap-1.5">
+                          <CreditCard className="w-3.5 h-3.5" />
+                          <span>Card Number</span>
+                        </label>
+                        <input
+                          type="text"
+                          value={cardNumber}
+                          onChange={(e) => setCardNumber(e.target.value)}
+                          placeholder="•••• •••• •••• ••••"
+                          className="px-3.5 py-2 rounded-xl bg-[var(--bg)] border border-[var(--border)] text-sm font-mono text-[var(--text)] placeholder-[var(--text-dim)]/50 focus:outline-none focus:border-[var(--accent)]"
+                        />
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-3.5">
+                        <div className="flex flex-col gap-1.5">
+                          <label className="text-xs font-semibold text-[var(--text-dim)]">
+                            Expiration (MM/YY)
+                          </label>
+                          <input
+                            type="text"
+                            value={cardExp}
+                            onChange={(e) => setCardExp(e.target.value)}
+                            placeholder="12/28"
+                            className="px-3.5 py-2 rounded-xl bg-[var(--bg)] border border-[var(--border)] text-sm text-[var(--text)] placeholder-[var(--text-dim)]/50 focus:outline-none focus:border-[var(--accent)]"
+                          />
+                        </div>
+
+                        <div className="flex flex-col gap-1.5">
+                          <label className="text-xs font-semibold text-[var(--text-dim)]">
+                            Security Code (CVV)
+                          </label>
+                          <input
+                            type="password"
+                            maxLength={4}
+                            value={cardCvv}
+                            onChange={(e) => setCardCvv(e.target.value)}
+                            placeholder="•••"
+                            className="px-3.5 py-2 rounded-xl bg-[var(--bg)] border border-[var(--border)] text-sm font-mono text-[var(--text)] placeholder-[var(--text-dim)]/50 focus:outline-none focus:border-[var(--accent)]"
+                          />
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* ── TYPE: IDENTITY FIELDS ────────────────────────────────────── */}
+                  {entryType === "identity" && (
+                    <div className="space-y-3.5">
+                      <div className="flex flex-col gap-1.5">
+                        <label className="text-xs font-semibold text-[var(--text-dim)]">
+                          Profile / Identity Name <span className="text-[var(--accent)]">*</span>
+                        </label>
+                        <input
+                          type="text"
+                          required
+                          value={title}
+                          onChange={(e) => setTitle(e.target.value)}
+                          placeholder="e.g. Primary Personal Identity"
+                          className="px-3.5 py-2 rounded-xl bg-[var(--bg)] border border-[var(--border)] text-sm text-[var(--text)] placeholder-[var(--text-dim)]/50 focus:outline-none focus:border-[var(--accent)]"
+                        />
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                        <div className="flex flex-col gap-1.5">
+                          <label className="text-xs font-semibold text-[var(--text-dim)]">
+                            Email
+                          </label>
+                          <input
+                            type="email"
+                            value={identityEmail}
+                            onChange={(e) => setIdentityEmail(e.target.value)}
+                            placeholder="user@example.com"
+                            className="px-3.5 py-2 rounded-xl bg-[var(--bg)] border border-[var(--border)] text-sm text-[var(--text)] placeholder-[var(--text-dim)]/50 focus:outline-none focus:border-[var(--accent)]"
+                          />
+                        </div>
+
+                        <div className="flex flex-col gap-1.5">
+                          <label className="text-xs font-semibold text-[var(--text-dim)]">
+                            Phone Number
+                          </label>
+                          <input
+                            type="text"
+                            value={identityPhone}
+                            onChange={(e) => setIdentityPhone(e.target.value)}
+                            placeholder="+1 (555) 000-0000"
+                            className="px-3.5 py-2 rounded-xl bg-[var(--bg)] border border-[var(--border)] text-sm text-[var(--text)] placeholder-[var(--text-dim)]/50 focus:outline-none focus:border-[var(--accent)]"
+                          />
+                        </div>
+                      </div>
+
+                      <div className="flex flex-col gap-1.5">
+                        <label className="text-xs font-semibold text-[var(--text-dim)]">
+                          Address
+                        </label>
+                        <input
+                          type="text"
+                          value={identityAddress}
+                          onChange={(e) => setIdentityAddress(e.target.value)}
+                          placeholder="Street, City, State, ZIP"
+                          className="px-3.5 py-2 rounded-xl bg-[var(--bg)] border border-[var(--border)] text-sm text-[var(--text)] placeholder-[var(--text-dim)]/50 focus:outline-none focus:border-[var(--accent)]"
+                        />
+                      </div>
+                    </div>
+                  )}
+
+                  {/* ── Collapsible "Additional Details" Section ─────────────────── */}
+                  {/* Keeps the modal compact and clean, but allows notes, tags, and apps easily */}
+                  <div className="pt-1">
+                    <button
+                      type="button"
+                      onClick={() => setShowMoreDetails(!showMoreDetails)}
+                      className="w-full flex items-center justify-between px-3.5 py-2 rounded-xl bg-[var(--bg)]/50 border border-[var(--border)]/70 hover:bg-[var(--bg)] transition text-xs font-medium text-[var(--text-dim)] hover:text-[var(--text)] cursor-pointer"
+                    >
+                      <span className="flex items-center gap-2">
+                        <Sparkles className="w-3.5 h-3.5 text-[var(--accent)]" />
+                        <span>Additional Details (Notes, Tags, Desktop Apps)</span>
+                        {(notes.trim().length > 0 || tags.length > 0 || apps.length > 0) && (
+                          <span className="w-2 h-2 rounded-full bg-[var(--accent)]" />
+                        )}
+                      </span>
+                      {showMoreDetails ? (
+                        <ChevronUp className="w-4 h-4" />
+                      ) : (
+                        <ChevronDown className="w-4 h-4" />
+                      )}
+                    </button>
+
+                    <AnimatePresence>
+                      {showMoreDetails && (
+                        <motion.div
+                          initial={{ opacity: 0, height: 0 }}
+                          animate={{ opacity: 1, height: "auto" }}
+                          exit={{ opacity: 0, height: 0 }}
+                          className="space-y-3.5 pt-3 overflow-hidden"
+                        >
+                          {/* Desktop App Patterns */}
+                          {entryType === "login" && (
+                            <div className="flex flex-col gap-1.5">
+                              <label className="text-xs font-semibold text-[var(--text-dim)] flex items-center gap-1.5">
+                                <AppWindow className="w-3.5 h-3.5" />
+                                <span>Desktop App Executable (for Windows app autofill)</span>
+                              </label>
+                              <div className="flex gap-2">
+                                <input
+                                  type="text"
+                                  value={appInput}
+                                  onChange={(e) => setAppInput(e.target.value)}
+                                  onKeyDown={(e) => e.key === "Enter" && (e.preventDefault(), handleAddApp())}
+                                  placeholder="e.g. slack.exe, discord.exe, spotify.exe"
+                                  className="flex-1 px-3.5 py-2 rounded-xl bg-[var(--bg)] border border-[var(--border)] text-xs text-[var(--text)] placeholder-[var(--text-dim)]/50 focus:outline-none focus:border-[var(--accent)]"
+                                />
+                                <button
+                                  type="button"
+                                  onClick={handleAddApp}
+                                  className="px-3 py-2 rounded-xl text-xs bg-[var(--bg)] border border-[var(--border)] hover:bg-[var(--bg-hover)] text-[var(--text)] transition cursor-pointer"
+                                >
+                                  <Plus className="w-4 h-4" />
+                                </button>
+                              </div>
+                              {apps.length > 0 && (
+                                <div className="flex flex-wrap gap-1.5 mt-1">
+                                  {apps.map((a, i) => (
+                                    <span
+                                      key={i}
+                                      className="px-2.5 py-1 rounded-lg bg-[var(--bg)] border border-[var(--border)] text-xs flex items-center gap-1.5 text-[var(--text)]"
+                                    >
+                                      <span>{a}</span>
+                                      <button
+                                        type="button"
+                                        onClick={() => setApps(apps.filter((_, idx) => idx !== i))}
+                                        className="text-[var(--text-dim)] hover:text-danger cursor-pointer ml-1"
+                                      >
+                                        ×
+                                      </button>
+                                    </span>
+                                  ))}
+                                </div>
+                              )}
+                            </div>
+                          )}
+
+                          {/* Notes (if not in note mode) */}
+                          {entryType !== "secure_note" && (
+                            <div className="flex flex-col gap-1.5">
+                              <label className="text-xs font-semibold text-[var(--text-dim)] flex items-center gap-1.5">
+                                <FileText className="w-3.5 h-3.5" />
+                                <span>Secure Notes</span>
+                              </label>
+                              <textarea
+                                rows={3}
+                                value={notes}
+                                onChange={(e) => setNotes(e.target.value)}
+                                placeholder="Encrypted recovery codes, backup emails, security answers..."
+                                className="px-3.5 py-2 rounded-xl bg-[var(--bg)] border border-[var(--border)] text-xs text-[var(--text)] placeholder-[var(--text-dim)]/50 focus:outline-none focus:border-[var(--accent)] resize-none"
+                              />
+                            </div>
+                          )}
+
+                          {/* Tags */}
+                          <div className="flex flex-col gap-1.5">
+                            <label className="text-xs font-semibold text-[var(--text-dim)] flex items-center gap-1.5">
+                              <Tag className="w-3.5 h-3.5" />
+                              <span>Tags</span>
+                            </label>
+                            <div className="flex gap-2">
+                              <input
+                                type="text"
+                                value={tagInput}
+                                onChange={(e) => setTagInput(e.target.value)}
+                                onKeyDown={(e) => e.key === "Enter" && (e.preventDefault(), handleAddTag())}
+                                placeholder="Add tag and press Enter"
+                                className="flex-1 px-3.5 py-2 rounded-xl bg-[var(--bg)] border border-[var(--border)] text-xs text-[var(--text)] placeholder-[var(--text-dim)]/50 focus:outline-none focus:border-[var(--accent)]"
+                              />
+                              <button
+                                type="button"
+                                onClick={handleAddTag}
+                                className="px-3 py-2 rounded-xl text-xs bg-[var(--bg)] border border-[var(--border)] hover:bg-[var(--bg-hover)] text-[var(--text)] transition cursor-pointer"
+                              >
+                                <Plus className="w-4 h-4" />
+                              </button>
+                            </div>
+                            {tags.length > 0 && (
+                              <div className="flex flex-wrap gap-1.5 mt-1">
+                                {tags.map((t, i) => (
+                                  <span
+                                    key={i}
+                                    className="px-2.5 py-1 rounded-lg bg-[var(--accent)]/15 text-[var(--accent)] border border-[var(--accent)]/30 text-xs flex items-center gap-1.5 font-medium"
+                                  >
+                                    <span>#{t}</span>
+                                    <button
+                                      type="button"
+                                      onClick={() => setTags(tags.filter((_, idx) => idx !== i))}
+                                      className="opacity-70 hover:opacity-100 cursor-pointer ml-0.5"
+                                    >
+                                      ×
+                                    </button>
+                                  </span>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+                        </motion.div>
+                      )}
+                    </AnimatePresence>
+                  </div>
                 </div>
 
-                {/* Modal Footer */}
-                <div className="flex items-center justify-between pt-4 border-t border-[var(--border)] mt-auto shrink-0 bg-[var(--bg)]/30 -mx-6 -mb-6 px-6 py-4">
-                  <div className="text-[11px] text-[var(--text-dim)] flex items-center gap-1.5">
-                    <span className="w-2 h-2 rounded-full bg-[var(--success)]" />
+                {/* ── Fixed Footer (ALWAYS visible, pinned outside scroll area) ──── */}
+                <div className="flex items-center justify-between px-6 py-3.5 border-t border-[var(--border)] bg-[var(--bg)]/60 backdrop-blur-md shrink-0">
+                  <div className="text-[11px] text-[var(--text-dim)] flex items-center gap-1.5 select-none">
+                    <Shield className="w-3.5 h-3.5 text-[var(--success)]" />
                     <span>Zero-knowledge encrypted</span>
                   </div>
+
                   <div className="flex items-center gap-2.5">
                     <button
                       type="button"
@@ -541,7 +903,7 @@ export function EntryEditor({ isOpen, initialEntry, onClose, onSave }: EntryEdit
                     <button
                       type="submit"
                       disabled={saving || !title.trim()}
-                      className="px-5 py-2 rounded-xl text-xs font-semibold text-[var(--accent-fg)] bg-[var(--accent)] hover:opacity-90 active:scale-95 transition flex items-center gap-1.5 shadow-md disabled:opacity-40 cursor-pointer"
+                      className="px-5 py-2 rounded-xl text-xs font-semibold text-white bg-[var(--accent)] hover:opacity-90 active:scale-95 transition flex items-center gap-1.5 shadow-md disabled:opacity-40 cursor-pointer"
                     >
                       <Save className="w-4 h-4" />
                       <span>{saving ? "Saving..." : "Save Item"}</span>

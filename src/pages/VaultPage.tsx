@@ -9,13 +9,14 @@ import {
   Search, Plus, Star, Key, FileText, CreditCard, User,
   Activity, Dna, Settings, Lock, Eye, EyeOff, Copy, Check,
   Trash2, Edit3, Globe, AppWindow, Clock, Tag,
-  AlertTriangle, ShieldCheck, Sun, Moon, ScanFace
+  AlertTriangle, ShieldCheck, Sun, Moon, ScanFace, RefreshCw
 } from "lucide-react";
 import {
   entriesList, entryGetFull, entryReveal, entrySave, entryDelete,
   vaultLock, settingsGet, settingsSet, vaultSetPin, vaultHasPin,
-  vaultHasFaceId, vaultRemoveFaceId,
-  type EntryListItem, type Entry, type EntryDraft, type AppSettings
+  vaultHasFaceId, vaultRemoveFaceId, generatorGenerate,
+  type EntryListItem, type Entry, type EntryDraft, type AppSettings,
+  type GeneratorOptions
 } from "@/lib/tauri";
 import { useVaultStore } from "@/stores/vault";
 import { LetterAvatar } from "@/components/LetterAvatar";
@@ -25,6 +26,10 @@ import { FaceScannerModal } from "@/components/FaceScannerModal";
 import { useToast } from "@/components/Toast";
 
 type SidebarCategory = "all" | "favorites" | "login" | "secure_note" | "card" | "identity" | "health" | "generator" | "settings";
+
+const isVaultCategory = (cat: SidebarCategory): boolean => {
+  return cat === "all" || cat === "favorites" || cat === "login" || cat === "secure_note" || cat === "card" || cat === "identity";
+};
 
 export function VaultPage() {
   const navigate = useNavigate();
@@ -69,19 +74,77 @@ export function VaultPage() {
   const [faceModalMode, setFaceModalMode] = useState<"enroll" | "verify" | null>(null);
   const [removingFaceId, setRemovingFaceId] = useState<boolean>(false);
 
+  // Generator state for the standalone Generator page & new item creation
+  const [genMode, setGenMode] = useState<"password" | "passphrase">("password");
+  const [genLength, setGenLength] = useState<number>(20);
+  const [genUppercase, setGenUppercase] = useState<boolean>(true);
+  const [genLowercase, setGenLowercase] = useState<boolean>(true);
+  const [genDigits, setGenDigits] = useState<boolean>(true);
+  const [genSymbols, setGenSymbols] = useState<boolean>(true);
+  const [genWordCount, setGenWordCount] = useState<number>(4);
+  const [generatedPassword, setGeneratedPassword] = useState<string>("");
+  const [generatingPassword, setGeneratingPassword] = useState<boolean>(false);
+  const [copiedGenPassword, setCopiedGenPassword] = useState<boolean>(false);
+  const [generatorPasswordForNewItem, setGeneratorPasswordForNewItem] = useState<string | undefined>(undefined);
+
+  const generatePassword = useCallback(async () => {
+    setGeneratingPassword(true);
+    try {
+      const opts: GeneratorOptions = {
+        length: genLength,
+        uppercase: genUppercase,
+        lowercase: genLowercase,
+        digits: genDigits,
+        symbols: genSymbols,
+        passphrase: genMode === "passphrase",
+        word_count: genWordCount,
+      };
+      const res = await generatorGenerate(opts);
+      setGeneratedPassword(res);
+    } catch (e) {
+      console.error("Generator error:", e);
+    } finally {
+      setGeneratingPassword(false);
+    }
+  }, [genLength, genUppercase, genLowercase, genDigits, genSymbols, genMode, genWordCount]);
+
+  useEffect(() => {
+    if (category === "generator") {
+      generatePassword();
+    }
+  }, [category, generatePassword]);
+
+  const handleCopyGenPassword = async () => {
+    if (!generatedPassword) return;
+    try {
+      await navigator.clipboard.writeText(generatedPassword);
+      setCopiedGenPassword(true);
+      copyToast("Password", settings.clipboard_clear_secs || 15);
+      setTimeout(() => setCopiedGenPassword(false), 2000);
+    } catch {
+      showToast({ type: "error", title: "Clipboard write failed" });
+    }
+  };
+
+  const genStrengthScore = genMode === "passphrase"
+    ? Math.min(100, genWordCount * 25)
+    : Math.min(100, Math.round((genLength / 32) * 100));
+
+  // Category change handler
+  const handleSelectCategory = useCallback((cat: SidebarCategory) => {
+    setCategory(cat);
+    setSearchQuery("");
+  }, []);
+
   // Load entries
   const fetchEntries = useCallback(async () => {
     try {
       const list = await entriesList();
       setEntries(list);
-      // Auto-select first if none selected
-      if (list.length > 0 && !selectedId) {
-        setSelectedId(list[0].id);
-      }
     } catch (e) {
       console.error("Failed to fetch entries:", e);
     }
-  }, [selectedId]);
+  }, []);
 
   useEffect(() => {
     fetchEntries();
@@ -96,6 +159,55 @@ export function VaultPage() {
     // Check if Face ID is configured
     vaultHasFaceId().then(setHasFaceId).catch(() => { });
   }, [fetchEntries]);
+
+  // Filter entries
+  const filteredEntries = useMemo(() => {
+    if (!isVaultCategory(category)) {
+      return [];
+    }
+
+    return entries.filter((item) => {
+      // Category filter
+      if (category === "favorites" && !item.favorite) return false;
+      if (category === "login" && item.entry_type !== "login") return false;
+      if (category === "secure_note" && item.entry_type !== "secure_note") return false;
+      if (category === "card" && item.entry_type !== "card") return false;
+      if (category === "identity" && item.entry_type !== "identity") return false;
+
+      // Search filter
+      if (searchQuery.trim()) {
+        const q = searchQuery.toLowerCase();
+        const matchesTitle = item.title.toLowerCase().includes(q);
+        const matchesUser = item.username?.toLowerCase().includes(q);
+        const matchesTag = item.tags?.some((t) => t.toLowerCase().includes(q));
+        if (!matchesTitle && !matchesUser && !matchesTag) return false;
+      }
+
+      return true;
+    });
+  }, [entries, category, searchQuery]);
+
+  // Synchronize selectedId with current filtered entries and category
+  useEffect(() => {
+    if (!isVaultCategory(category)) {
+      if (selectedId !== null) {
+        setSelectedId(null);
+      }
+      return;
+    }
+
+    if (filteredEntries.length === 0) {
+      if (selectedId !== null) {
+        setSelectedId(null);
+      }
+      return;
+    }
+
+    const currentExists = filteredEntries.some((e) => e.id === selectedId);
+    if (!currentExists) {
+      setSelectedId(filteredEntries[0].id);
+    }
+  }, [category, filteredEntries, selectedId]);
 
   const handleSavePin = async () => {
     if (newPin.length < 4) {
@@ -158,29 +270,6 @@ export function VaultPage() {
     }, 1000);
     return () => clearInterval(timer);
   }, [revealCountdown]);
-
-  // Filter entries
-  const filteredEntries = useMemo(() => {
-    return entries.filter((item) => {
-      // Category filter
-      if (category === "favorites" && !item.favorite) return false;
-      if (category === "login" && item.entry_type !== "login") return false;
-      if (category === "secure_note" && item.entry_type !== "secure_note") return false;
-      if (category === "card" && item.entry_type !== "card") return false;
-      if (category === "identity" && item.entry_type !== "identity") return false;
-
-      // Search filter
-      if (searchQuery.trim()) {
-        const q = searchQuery.toLowerCase();
-        const matchesTitle = item.title.toLowerCase().includes(q);
-        const matchesUser = item.username?.toLowerCase().includes(q);
-        const matchesTag = item.tags?.some((t) => t.toLowerCase().includes(q));
-        if (!matchesTitle && !matchesUser && !matchesTag) return false;
-      }
-
-      return true;
-    });
-  }, [entries, category, searchQuery]);
 
   // Lock vault action
   const handleLock = useCallback(async () => {
@@ -351,7 +440,7 @@ export function VaultPage() {
                 <button
                   key={item.id}
                   type="button"
-                  onClick={() => setCategory(item.id as SidebarCategory)}
+                  onClick={() => handleSelectCategory(item.id as SidebarCategory)}
                   className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs font-medium transition ${active
                     ? "bg-[var(--accent)] text-[var(--accent-fg)] shadow-sm"
                     : "text-[var(--text)] hover:bg-[var(--bg-hover)]"
@@ -391,7 +480,7 @@ export function VaultPage() {
                 <button
                   key={item.id}
                   type="button"
-                  onClick={() => setCategory(item.id as SidebarCategory)}
+                  onClick={() => handleSelectCategory(item.id as SidebarCategory)}
                   className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-medium transition ${active
                     ? "bg-[var(--accent)] text-[var(--accent-fg)] shadow-sm"
                     : "text-[var(--text)] hover:bg-[var(--bg-hover)]"
@@ -428,113 +517,116 @@ export function VaultPage() {
         </div>
       </aside>
 
-      {/* ── Pane 2: Entries List ─────────────────────────────────────────── */}
-      <section className="w-80 shrink-0 border-r border-[var(--border)] flex flex-col bg-[var(--bg)] overflow-hidden">
-        {/* Search & New bar */}
-        <div className="p-3 border-b border-[var(--border)] flex flex-col gap-2 shrink-0">
-          <div className="flex items-center gap-2">
-            <div className="relative flex-1">
-              <Search className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-[var(--text-dim)] pointer-events-none" />
-              <input
-                id="vault-search-input"
-                type="text"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Search"
-                className="w-full pl-9 pr-8 py-1.5 rounded-xl bg-[var(--bg-elev)] border border-[var(--border)] text-xs text-[var(--text)] placeholder-[var(--text-dim)]/50 focus:outline-none focus:border-[var(--accent)]"
-              />
-              {searchQuery && (
-                <button
-                  type="button"
-                  onClick={() => setSearchQuery("")}
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[10px] text-[var(--text-dim)] hover:text-[var(--text)]"
-                >
-                  ×
-                </button>
-              )}
-            </div>
-
-            <button
-              type="button"
-              onClick={() => {
-                setEditingEntry(null);
-                setEditorOpen(true);
-              }}
-              className="p-1.5 rounded-xl bg-[var(--accent)] text-[var(--accent-fg)] hover:opacity-90 active:scale-95 transition shadow-sm"
-              title="Add Item (Ctrl+N)"
-            >
-              <Plus className="w-4 h-4" />
-            </button>
-          </div>
-
-          <div className="flex items-center justify-between px-1 text-[11px] text-[var(--text-dim)]">
-            <span className="capitalize">{category.replace("_", " ")}</span>
-            <span>{filteredEntries.length} items</span>
-          </div>
-        </div>
-
-        {/* Entries Scroll List */}
-        <div className="flex-1 overflow-y-auto p-2 flex flex-col gap-1">
-          {filteredEntries.length > 0 ? (
-            filteredEntries.map((item) => {
-              const isSelected = selectedId === item.id;
-              return (
-                <div
-                  key={item.id}
-                  onClick={() => setSelectedId(item.id)}
-                  className={`group relative flex items-center justify-between p-2.5 rounded-xl cursor-pointer transition select-none ${isSelected
-                    ? "bg-[var(--bg-elev)] border border-[var(--accent)] shadow-sm"
-                    : "hover:bg-[var(--bg-elev)] border border-transparent"
-                    }`}
-                >
-                  <div className="flex items-center gap-3 overflow-hidden">
-                    <LetterAvatar
-                      title={item.title}
-                      urls={item.url_patterns}
-                      apps={item.app_patterns}
-                      tags={item.tags}
-                      size="md"
-                    />
-                    <div className="truncate">
-                      <div className="text-xs font-semibold text-[var(--text)] truncate">
-                        {item.title}
-                      </div>
-                      <div className="text-[11px] text-[var(--text-dim)] truncate mt-0.5">
-                        {item.username || item.entry_type.replace("_", " ")}
-                      </div>
-                    </div>
-                  </div>
-
+      {/* ── Pane 2: Entries List (Only for Vault Item Categories) ────────── */}
+      {isVaultCategory(category) && (
+        <section className="w-80 shrink-0 border-r border-[var(--border)] flex flex-col bg-[var(--bg)] overflow-hidden">
+          {/* Search & New bar */}
+          <div className="p-3 border-b border-[var(--border)] flex flex-col gap-2 shrink-0">
+            <div className="flex items-center gap-2">
+              <div className="relative flex-1">
+                <Search className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-[var(--text-dim)] pointer-events-none" />
+                <input
+                  id="vault-search-input"
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Search"
+                  className="w-full pl-9 pr-8 py-1.5 rounded-xl bg-[var(--bg-elev)] border border-[var(--border)] text-xs text-[var(--text)] placeholder-[var(--text-dim)]/50 focus:outline-none focus:border-[var(--accent)]"
+                />
+                {searchQuery && (
                   <button
                     type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      handleToggleFavorite(item);
-                    }}
-                    className={`p-1 rounded-lg transition ${item.favorite
-                      ? "text-[var(--warning)] opacity-100"
-                      : "text-[var(--text-dim)] opacity-0 group-hover:opacity-100 hover:text-[var(--warning)]"
+                    onClick={() => setSearchQuery("")}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[10px] text-[var(--text-dim)] hover:text-[var(--text)]"
+                  >
+                    ×
+                  </button>
+                )}
+              </div>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setEditingEntry(null);
+                  setGeneratorPasswordForNewItem(undefined);
+                  setEditorOpen(true);
+                }}
+                className="p-1.5 rounded-xl bg-[var(--accent)] text-[var(--accent-fg)] hover:opacity-90 active:scale-95 transition shadow-sm cursor-pointer"
+                title="Add Item (Ctrl+N)"
+              >
+                <Plus className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="flex items-center justify-between px-1 text-[11px] text-[var(--text-dim)]">
+              <span className="capitalize">{category.replace("_", " ")}</span>
+              <span>{filteredEntries.length} items</span>
+            </div>
+          </div>
+
+          {/* Entries Scroll List */}
+          <div className="flex-1 overflow-y-auto p-2 flex flex-col gap-1">
+            {filteredEntries.length > 0 ? (
+              filteredEntries.map((item) => {
+                const isSelected = selectedId === item.id;
+                return (
+                  <div
+                    key={item.id}
+                    onClick={() => setSelectedId(item.id)}
+                    className={`group relative flex items-center justify-between p-2.5 rounded-xl cursor-pointer transition select-none ${isSelected
+                      ? "bg-[var(--bg-elev)] border border-[var(--accent)] shadow-sm"
+                      : "hover:bg-[var(--bg-elev)] border border-transparent"
                       }`}
                   >
-                    <Star className={`w-3.5 h-3.5 ${item.favorite ? "fill-current" : ""}`} />
-                  </button>
-                </div>
-              );
-            })
-          ) : (
-            <div className="h-full flex flex-col items-center justify-center p-6 text-center text-[var(--text-dim)]">
-              <Key className="w-8 h-8 opacity-30 mb-2" />
-              <p className="text-xs font-medium">No items found</p>
-              <p className="text-[11px] mt-1 opacity-70">
-                {searchQuery ? "Try a different search term" : "Click + New to add credentials"}
-              </p>
-            </div>
-          )}
-        </div>
-      </section>
+                    <div className="flex items-center gap-3 overflow-hidden">
+                      <LetterAvatar
+                        title={item.title}
+                        urls={item.url_patterns}
+                        apps={item.app_patterns}
+                        tags={item.tags}
+                        size="md"
+                      />
+                      <div className="truncate">
+                        <div className="text-xs font-semibold text-[var(--text)] truncate">
+                          {item.title}
+                        </div>
+                        <div className="text-[11px] text-[var(--text-dim)] truncate mt-0.5">
+                          {item.username || item.entry_type.replace("_", " ")}
+                        </div>
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleToggleFavorite(item);
+                      }}
+                      className={`p-1 rounded-lg transition ${item.favorite
+                        ? "text-[var(--warning)] opacity-100"
+                        : "text-[var(--text-dim)] opacity-0 group-hover:opacity-100 hover:text-[var(--warning)]"
+                        }`}
+                    >
+                      <Star className={`w-3.5 h-3.5 ${item.favorite ? "fill-current" : ""}`} />
+                    </button>
+                  </div>
+                );
+              })
+            ) : (
+              <div className="h-full flex flex-col items-center justify-center p-6 text-center text-[var(--text-dim)]">
+                <Key className="w-8 h-8 opacity-30 mb-2" />
+                <p className="text-xs font-medium">No items found</p>
+                <p className="text-[11px] mt-1 opacity-70">
+                  {searchQuery ? "Try a different search term" : "Click + New to add credentials"}
+                </p>
+              </div>
+            )}
+          </div>
+        </section>
+      )}
 
       {/* ── Pane 3: Detail / View / Editor ───────────────────────────────── */}
-      <main className="flex-1 overflow-y-auto bg-[var(--bg-elev)]/30 flex flex-col">
+      <main className="flex-1 overflow-y-auto bg-[var(--bg-elev)]/30 flex flex-col min-w-0">
         {category === "health" ? (
           /* Password Health Dashboard */
           <div className="p-8 max-w-2xl mx-auto w-full flex flex-col gap-6">
@@ -581,24 +673,172 @@ export function VaultPage() {
             </div>
           </div>
         ) : category === "generator" ? (
-          /* Embedded Generator View */
-          <div className="p-8 max-w-xl mx-auto w-full flex flex-col gap-6">
+          /* Embedded Full Generator View */
+          <div className="p-8 max-w-2xl mx-auto w-full flex flex-col gap-6">
             <div className="flex items-center gap-3">
               <Dna className="w-6 h-6 text-[var(--accent)]" />
               <div>
-                <h1 className="text-lg font-bold">Password Generator</h1>
+                <h1 className="text-lg font-bold">Password & Passphrase Generator</h1>
                 <p className="text-xs text-[var(--text-dim)]">
                   Cryptographically secure offline password generator
                 </p>
               </div>
             </div>
-            <button
-              type="button"
-              onClick={() => setEditorOpen(true)}
-              className="py-2.5 px-4 rounded-xl text-xs font-medium text-[var(--accent-fg)] bg-[var(--accent)] hover:opacity-90 transition self-start"
-            >
-              + Create New Item With Generator
-            </button>
+
+            {/* Generator Card */}
+            <div className="glass-card p-6 rounded-2xl border border-[var(--border)] flex flex-col gap-5">
+              {/* Mode switch */}
+              <div className="flex p-1 rounded-xl bg-[var(--bg)] border border-[var(--border)] text-xs">
+                <button
+                  type="button"
+                  onClick={() => setGenMode("password")}
+                  className={`flex-1 py-1.5 rounded-lg font-medium transition cursor-pointer ${genMode === "password"
+                    ? "bg-[var(--bg-elev)] text-[var(--text)] shadow-sm"
+                    : "text-[var(--text-dim)] hover:text-[var(--text)]"
+                    }`}
+                >
+                  Random Password
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setGenMode("passphrase")}
+                  className={`flex-1 py-1.5 rounded-lg font-medium transition cursor-pointer ${genMode === "passphrase"
+                    ? "bg-[var(--bg-elev)] text-[var(--text)] shadow-sm"
+                    : "text-[var(--text-dim)] hover:text-[var(--text)]"
+                    }`}
+                >
+                  Memorable Passphrase
+                </button>
+              </div>
+
+              {/* Password Display Box */}
+              <div className="p-4 rounded-xl bg-[var(--bg)] border border-[var(--border)] flex flex-col gap-2 relative">
+                <div className="font-mono text-base tracking-wider break-all select-all text-[var(--text)] min-h-[44px] flex items-center justify-between gap-3">
+                  <span className="flex-1">{generatedPassword || "••••••••••••••••"}</span>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={generatePassword}
+                      disabled={generatingPassword}
+                      className="p-2 rounded-lg text-[var(--text-dim)] hover:text-[var(--text)] hover:bg-[var(--bg-hover)] transition cursor-pointer"
+                      title="Generate new"
+                    >
+                      <RefreshCw className={`w-4 h-4 ${generatingPassword ? "animate-spin" : ""}`} />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleCopyGenPassword}
+                      className="p-2 rounded-lg text-[var(--accent)] hover:bg-[var(--bg-hover)] transition flex items-center gap-1.5 text-xs font-medium cursor-pointer"
+                      title="Copy"
+                    >
+                      {copiedGenPassword ? <Check className="w-4 h-4 text-[var(--success)]" /> : <Copy className="w-4 h-4" />}
+                      <span>{copiedGenPassword ? "Copied" : "Copy"}</span>
+                    </button>
+                  </div>
+                </div>
+
+                {/* Strength Meter Bar */}
+                <div className="w-full h-1 bg-[var(--bg-hover)] rounded-full overflow-hidden mt-1">
+                  <motion.div
+                    className={`h-full ${genStrengthScore > 75
+                      ? "bg-[var(--success)]"
+                      : genStrengthScore > 50
+                        ? "bg-[var(--warning)]"
+                        : "bg-[var(--danger)]"
+                      }`}
+                    initial={{ width: 0 }}
+                    animate={{ width: `${genStrengthScore}%` }}
+                    transition={{ duration: 0.3 }}
+                  />
+                </div>
+
+                <div className="flex items-center justify-between text-[11px] text-[var(--text-dim)] mt-1">
+                  <span>{genMode === "password" ? `${genLength} characters` : `${genWordCount} words`}</span>
+                  <span className={genStrengthScore > 75 ? "text-[var(--success)]" : genStrengthScore > 50 ? "text-[var(--warning)]" : "text-[var(--danger)]"}>
+                    {genStrengthScore > 75 ? "Strong" : genStrengthScore > 50 ? "Moderate" : "Weak"}
+                  </span>
+                </div>
+              </div>
+
+              {/* Controls */}
+              {genMode === "password" ? (
+                <div className="flex flex-col gap-4">
+                  {/* Length Slider */}
+                  <div className="flex flex-col gap-2">
+                    <div className="flex justify-between text-xs">
+                      <span className="text-[var(--text-dim)]">Length</span>
+                      <span className="font-mono font-medium">{genLength}</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={8}
+                      max={64}
+                      value={genLength}
+                      onChange={(e) => setGenLength(Number(e.target.value))}
+                      className="w-full accent-[var(--accent)] cursor-pointer"
+                    />
+                  </div>
+
+                  {/* Character toggles */}
+                  <div className="grid grid-cols-2 gap-2 text-xs">
+                    {[
+                      { label: "Uppercase (A-Z)", val: genUppercase, set: setGenUppercase },
+                      { label: "Lowercase (a-z)", val: genLowercase, set: setGenLowercase },
+                      { label: "Numbers (0-9)", val: genDigits, set: setGenDigits },
+                      { label: "Symbols (!@#$)", val: genSymbols, set: setGenSymbols },
+                    ].map((item, idx) => (
+                      <label
+                        key={idx}
+                        className="flex items-center gap-2 p-2 rounded-lg bg-[var(--bg)] border border-[var(--border)] cursor-pointer hover:bg-[var(--bg-hover)] transition"
+                      >
+                        <input
+                          type="checkbox"
+                          checked={item.val}
+                          onChange={(e) => item.set(e.target.checked)}
+                          className="rounded accent-[var(--accent)]"
+                        />
+                        <span className="select-none">{item.label}</span>
+                      </label>
+                    ))}
+                  </div>
+                </div>
+              ) : (
+                /* Passphrase Controls */
+                <div className="flex flex-col gap-2">
+                  <div className="flex justify-between text-xs">
+                    <span className="text-[var(--text-dim)]">Word Count</span>
+                    <span className="font-mono font-medium">{genWordCount} words</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={3}
+                    max={8}
+                    value={genWordCount}
+                    onChange={(e) => setGenWordCount(Number(e.target.value))}
+                    className="w-full accent-[var(--accent)] cursor-pointer"
+                  />
+                  <p className="text-[11px] text-[var(--text-dim)] mt-1">
+                    Passphrases use memorable hyphen-separated dictionary words that resist brute-force attacks.
+                  </p>
+                </div>
+              )}
+
+              {/* Action: Create Item with this password */}
+              <div className="pt-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditingEntry(null);
+                    setGeneratorPasswordForNewItem(generatedPassword);
+                    setEditorOpen(true);
+                  }}
+                  className="py-2.5 px-4 rounded-xl text-xs font-medium text-[var(--accent-fg)] bg-[var(--accent)] hover:opacity-90 active:scale-95 transition flex items-center gap-2 cursor-pointer shadow-sm"
+                >
+                  <Plus className="w-4 h-4" />
+                  <span>+ Create New Item With This Password</span>
+                </button>
+              </div>
+            </div>
           </div>
         ) : category === "settings" ? (
           /* Settings View */
@@ -819,7 +1059,7 @@ export function VaultPage() {
               </div>
             </div>
           </div>
-        ) : selectedEntry ? (
+        ) : (selectedEntry && filteredEntries.some((e) => e.id === selectedEntry.id)) ? (
           /* Single Entry Detail View */
           <div className="p-8 max-w-2xl mx-auto w-full flex flex-col gap-6">
             {/* Header: Avatar, Title, Actions */}
@@ -1044,12 +1284,91 @@ export function VaultPage() {
           </div>
         ) : (
           /* Empty detail state */
-          <div className="h-full flex flex-col items-center justify-center p-8 text-center text-[var(--text-dim)]">
-            <Key className="w-12 h-12 opacity-20 mb-3" />
-            <h3 className="text-sm font-semibold text-[var(--text)]">Select an item</h3>
-            <p className="text-xs mt-1 max-w-xs">
-              Choose credentials from the list or press <kbd className="px-1.5 py-0.5 text-[10px] font-mono bg-[var(--bg-hover)] rounded border border-[var(--border)]">Ctrl+N</kbd> to add a new item.
-            </p>
+          <div className="h-full flex flex-col items-center justify-center p-8 text-center text-[var(--text-dim)] select-none">
+            {searchQuery ? (
+              <div className="max-w-sm flex flex-col items-center">
+                <Search className="w-12 h-12 opacity-25 mb-3" />
+                <h3 className="text-sm font-semibold text-[var(--text)]">No matches found</h3>
+                <p className="text-xs mt-1 leading-relaxed">
+                  No items matched your search query "{searchQuery}".
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setSearchQuery("")}
+                  className="mt-4 px-3.5 py-1.5 rounded-xl text-xs font-medium text-[var(--text)] bg-[var(--bg-elev)] border border-[var(--border)] hover:bg-[var(--bg-hover)] transition cursor-pointer"
+                >
+                  Clear Search
+                </button>
+              </div>
+            ) : filteredEntries.length === 0 ? (
+              <div className="max-w-sm flex flex-col items-center">
+                {category === "card" ? (
+                  <CreditCard className="w-12 h-12 opacity-25 mb-3 text-[var(--accent)]" />
+                ) : category === "secure_note" ? (
+                  <FileText className="w-12 h-12 opacity-25 mb-3 text-[var(--accent)]" />
+                ) : category === "identity" ? (
+                  <User className="w-12 h-12 opacity-25 mb-3 text-[var(--accent)]" />
+                ) : category === "favorites" ? (
+                  <Star className="w-12 h-12 opacity-25 mb-3 text-[var(--warning)]" />
+                ) : (
+                  <Key className="w-12 h-12 opacity-25 mb-3 text-[var(--accent)]" />
+                )}
+                <h3 className="text-sm font-semibold text-[var(--text)]">
+                  {category === "favorites"
+                    ? "No favorites yet"
+                    : category === "card"
+                    ? "No cards in vault"
+                    : category === "secure_note"
+                    ? "No secure notes in vault"
+                    : category === "identity"
+                    ? "No identities in vault"
+                    : category === "login"
+                    ? "No logins in vault"
+                    : "Your vault is empty"}
+                </h3>
+                <p className="text-xs mt-1 leading-relaxed">
+                  {category === "favorites"
+                    ? "Star any entry in your vault to have it show up in your favorites list."
+                    : category === "card"
+                    ? "Securely store credit and debit card numbers, PINs, and expiration dates."
+                    : category === "secure_note"
+                    ? "Encrypt recovery keys, confidential snippets, and sensitive notes."
+                    : category === "identity"
+                    ? "Keep your passport numbers, national IDs, and profiles organized."
+                    : "Add credentials to HuskBox with zero-knowledge encryption."}
+                </p>
+                {category !== "favorites" && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditingEntry(null);
+                      setGeneratorPasswordForNewItem(undefined);
+                      setEditorOpen(true);
+                    }}
+                    className="mt-4 px-4 py-2 rounded-xl text-xs font-medium text-[var(--accent-fg)] bg-[var(--accent)] hover:opacity-90 active:scale-95 transition shadow-sm flex items-center gap-2 cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>
+                      {category === "card"
+                        ? "Add Credit Card"
+                        : category === "secure_note"
+                        ? "Add Secure Note"
+                        : category === "identity"
+                        ? "Add Identity"
+                        : "Add Login"}
+                    </span>
+                  </button>
+                )}
+              </div>
+            ) : (
+              <div className="max-w-sm flex flex-col items-center">
+                <Key className="w-12 h-12 opacity-25 mb-3" />
+                <h3 className="text-sm font-semibold text-[var(--text)]">Select an item</h3>
+                <p className="text-xs mt-1 max-w-xs leading-relaxed">
+                  Choose credentials from the list or press <kbd className="px-1.5 py-0.5 text-[10px] font-mono bg-[var(--bg-hover)] rounded border border-[var(--border)]">Ctrl+N</kbd> to add a new item.
+                </p>
+              </div>
+            )}
           </div>
         )}
       </main>
@@ -1058,7 +1377,16 @@ export function VaultPage() {
       <EntryEditor
         isOpen={editorOpen}
         initialEntry={editingEntry}
-        onClose={() => setEditorOpen(false)}
+        defaultType={
+          category === "secure_note" || category === "card" || category === "identity"
+            ? category
+            : "login"
+        }
+        defaultPassword={generatorPasswordForNewItem}
+        onClose={() => {
+          setEditorOpen(false);
+          setGeneratorPasswordForNewItem(undefined);
+        }}
         onSave={handleSaveDraft}
       />
 
@@ -1068,13 +1396,19 @@ export function VaultPage() {
         onClose={() => setCommandPaletteOpen(false)}
         onNewEntry={() => {
           setEditingEntry(null);
+          setGeneratorPasswordForNewItem(undefined);
           setEditorOpen(true);
         }}
         onLock={handleLock}
-        onOpenGenerator={() => setCategory("generator")}
-        onOpenSettings={() => setCategory("settings")}
-        onOpenHealth={() => setCategory("health")}
-        onSelectEntry={(item) => setSelectedId(item.id)}
+        onOpenGenerator={() => handleSelectCategory("generator")}
+        onOpenSettings={() => handleSelectCategory("settings")}
+        onOpenHealth={() => handleSelectCategory("health")}
+        onSelectEntry={(item) => {
+          if (!isVaultCategory(category)) {
+            setCategory("all");
+          }
+          setSelectedId(item.id);
+        }}
       />
 
       {/* ── Delete Confirmation Dialog ───────────────────────────────────── */}
