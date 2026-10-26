@@ -1,12 +1,13 @@
-// pages/VaultPage.tsx — 3-Pane Vault Manager
-// UI_DESIGN.md: Sidebar | Entry List | Detail / Editor / Health / Settings
+// pages/VaultPage.tsx — Grid Vault (Apple-style capsule grid)
+// Task 15: Replaces 3-pane layout with full-screen grid for vault entries.
+// Generator / Settings / Health panels retained in sidebar main area.
 // Strict rules: secrets never held in React state; reveal/copy fetch on-demand and auto-clear.
 
 import { useState, useEffect, useMemo, useCallback } from "react";
 import { useNavigate } from "react-router-dom";
 import { motion, AnimatePresence } from "framer-motion";
 import {
-  Search, Plus, Star, Key, FileText, CreditCard, User,
+  Star, Key, FileText, CreditCard, User, Search, Plus,
   Activity, Dna, Settings, Lock, Eye, EyeOff, Copy, Check,
   Trash2, Edit3, Globe, AppWindow, Clock, Tag,
   AlertTriangle, ShieldCheck, Sun, Moon, ScanFace, RefreshCw
@@ -24,6 +25,10 @@ import { EntryEditor } from "@/components/EntryEditor";
 import { CommandPalette } from "@/components/CommandPalette";
 import { FaceScannerModal } from "@/components/FaceScannerModal";
 import { useToast } from "@/components/Toast";
+import { VaultHeader, CapsuleGrid } from "@/components/vault";
+import { useDebounce } from "@/hooks/useDebounce";
+import { HuskLogo } from "@/components/HuskLogo";
+import type { CategoryFilter, SortOption } from "@/components/vault";
 
 type SidebarCategory = "all" | "favorites" | "login" | "secure_note" | "card" | "identity" | "health" | "generator" | "settings";
 
@@ -43,7 +48,14 @@ export function VaultPage() {
   const [selectedEntry, setSelectedEntry] = useState<Entry | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
 
-  // Secret reveal state
+  // ── Grid-specific state (Task 15) ───────────────────────────────────────
+  const [expandedCapsuleId, setExpandedCapsuleId] = useState<string | null>(null);
+  const [gridCategory, setGridCategory] = useState<CategoryFilter>("all");
+  const [gridSort, setGridSort] = useState<SortOption>("last_used");
+  const [gridSearch, setGridSearch] = useState("");
+  const debouncedGridSearch = useDebounce(gridSearch, 150);
+
+  // Secret reveal state (kept for 3-pane compat — password health / editor)
   const [revealedPassword, setRevealedPassword] = useState<string | null>(null);
   const [revealCountdown, setRevealCountdown] = useState<number>(0);
   const [revealing, setRevealing] = useState(false);
@@ -160,7 +172,7 @@ export function VaultPage() {
     vaultHasFaceId().then(setHasFaceId).catch(() => { });
   }, [fetchEntries]);
 
-  // Filter entries
+  // Filter entries (legacy — used for sidebar counts)
   const filteredEntries = useMemo(() => {
     if (!isVaultCategory(category)) {
       return [];
@@ -186,6 +198,46 @@ export function VaultPage() {
       return true;
     });
   }, [entries, category, searchQuery]);
+
+  // ── Grid filtered + sorted entries (Task 15) ────────────────────────────
+  const gridEntries = useMemo(() => {
+    let result = entries.filter((item) => {
+      // Category filter
+      if (gridCategory === "favorites" && !item.favorite) return false;
+      if (gridCategory === "login" && item.entry_type !== "login") return false;
+      if (gridCategory === "secure_note" && item.entry_type !== "secure_note") return false;
+      if (gridCategory === "card" && item.entry_type !== "card") return false;
+      if (gridCategory === "identity" && item.entry_type !== "identity") return false;
+
+      // Search filter (debounced)
+      if (debouncedGridSearch.trim()) {
+        const q = debouncedGridSearch.toLowerCase();
+        const matchesTitle = item.title.toLowerCase().includes(q);
+        const matchesUser = item.username?.toLowerCase().includes(q);
+        const matchesUrl = item.url_patterns?.some((u) => u.toLowerCase().includes(q));
+        const matchesTag = item.tags?.some((t) => t.toLowerCase().includes(q));
+        if (!matchesTitle && !matchesUser && !matchesUrl && !matchesTag) return false;
+      }
+
+      return true;
+    });
+
+    // Sort
+    result = [...result].sort((a, b) => {
+      if (gridSort === "alphabetical") {
+        return a.title.localeCompare(b.title);
+      }
+      if (gridSort === "recently_added") {
+        return new Date(b.updated_at).getTime() - new Date(a.updated_at).getTime();
+      }
+      // last_used (default)
+      const aTime = a.last_used_at ? new Date(a.last_used_at).getTime() : 0;
+      const bTime = b.last_used_at ? new Date(b.last_used_at).getTime() : 0;
+      return bTime - aTime;
+    });
+
+    return result;
+  }, [entries, gridCategory, gridSort, debouncedGridSearch]);
 
   // Synchronize selectedId with current filtered entries and category
   useEffect(() => {
@@ -349,6 +401,39 @@ export function VaultPage() {
     }
   };
 
+  // ── Grid handlers (Task 15) ────────────────────────────────────────────
+  const handleGridExpand = useCallback((id: string) => {
+    setExpandedCapsuleId(id);
+  }, []);
+
+  const handleGridCollapse = useCallback(() => {
+    setExpandedCapsuleId(null);
+  }, []);
+
+  const handleGridToggleFavorite = useCallback(async (id: string) => {
+    const item = entries.find((e) => e.id === id);
+    if (item) await handleToggleFavorite(item);
+  }, [entries]);
+
+  const handleGridEdit = useCallback((id: string) => {
+    // Reuse existing full-entry editor modal
+    entryGetFull(id).then((full) => {
+      setEditingEntry(full);
+      setEditorOpen(true);
+    }).catch(console.error);
+  }, []);
+
+  const handleGridDelete = useCallback(async (id: string) => {
+    setExpandedCapsuleId(null);
+    await handleDelete(id);
+  }, []);
+
+  const handleGridNewEntry = useCallback(() => {
+    setEditingEntry(null);
+    setGeneratorPasswordForNewItem(undefined);
+    setEditorOpen(true);
+  }, []);
+
   // Save entry handler
   const handleSaveDraft = async (draft: EntryDraft) => {
     const id = await entrySave(draft);
@@ -452,7 +537,7 @@ export function VaultPage() {
                   </div>
                   {item.count > 0 && (
                     <span
-                      className={`text-[10px] px-1.5 py-0.5 rounded-full font-mono ${active ? "bg-white/20 text-white" : "bg-[var(--bg-hover)] text-[var(--text-dim)]"
+                      className={`text-[10px] px-1.5 py-0.5 rounded-full font-mono ${active ? "bg-[var(--accent-fg)]/20 text-[var(--accent-fg)]" : "bg-[var(--bg-hover)] text-[var(--text-dim)]"
                         }`}
                     >
                       {item.count}
@@ -499,135 +584,66 @@ export function VaultPage() {
           <button
             type="button"
             onClick={handleLock}
-            className="w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs font-medium text-danger hover:bg-danger/10 transition border border-danger/20"
+            className="w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs font-medium text-[var(--text)] hover:bg-[var(--bg-hover)] transition border border-[var(--border)]"
           >
             <div className="flex items-center gap-2">
-              <Lock className="w-4 h-4" />
+              <Lock className="w-4 h-4 text-[var(--text-dim)]" />
               <span>Lock Vault</span>
             </div>
-            <kbd className="px-1.5 py-0.5 text-[9px] font-mono bg-danger/10 rounded">Ctrl+L</kbd>
+            <kbd className="px-1.5 py-0.5 text-[9px] font-mono bg-[var(--bg-hover)] text-[var(--text-dim)] border border-[var(--border)] rounded">Ctrl+L</kbd>
           </button>
           <div className="px-3 text-[10px] text-[var(--text-dim)] flex justify-between items-center">
-            <span>HuskBox v0.2.0</span>
-            <span className="flex items-center gap-1 text-[var(--success)]">
-              <span className="w-1.5 h-1.5 rounded-full bg-[var(--success)] inline-block" />
+            <span className="flex items-center gap-1.5">
+              <HuskLogo size={12} color="var(--accent)" tight />
+              <span>HuskBox v0.2.0</span>
+            </span>
+            <span className="flex items-center gap-1 text-[var(--text-dim)]">
+              <span className="w-1.5 h-1.5 rounded-full bg-[var(--text)] inline-block" />
               Encrypted
             </span>
           </div>
         </div>
       </aside>
 
-      {/* ── Pane 2: Entries List (Only for Vault Item Categories) ────────── */}
+      {/* ── Vault Grid (replaces Pane 2 + Pane 3 entry detail) ─────────── */}
       {isVaultCategory(category) && (
-        <section className="w-80 shrink-0 border-r border-[var(--border)] flex flex-col bg-[var(--bg)] overflow-hidden">
-          {/* Search & New bar */}
-          <div className="p-3 border-b border-[var(--border)] flex flex-col gap-2 shrink-0">
-            <div className="flex items-center gap-2">
-              <div className="relative flex-1">
-                <Search className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-[var(--text-dim)] pointer-events-none" />
-                <input
-                  id="vault-search-input"
-                  type="text"
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="Search"
-                  className="w-full pl-9 pr-8 py-1.5 rounded-xl bg-[var(--bg-elev)] border border-[var(--border)] text-xs text-[var(--text)] placeholder-[var(--text-dim)]/50 focus:outline-none focus:border-[var(--accent)]"
-                />
-                {searchQuery && (
-                  <button
-                    type="button"
-                    onClick={() => setSearchQuery("")}
-                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[10px] text-[var(--text-dim)] hover:text-[var(--text)]"
-                  >
-                    ×
-                  </button>
-                )}
-              </div>
-
-              <button
-                type="button"
-                onClick={() => {
-                  setEditingEntry(null);
-                  setGeneratorPasswordForNewItem(undefined);
-                  setEditorOpen(true);
-                }}
-                className="p-1.5 rounded-xl bg-[var(--accent)] text-[var(--accent-fg)] hover:opacity-90 active:scale-95 transition shadow-sm cursor-pointer"
-                title="Add Item (Ctrl+N)"
-              >
-                <Plus className="w-4 h-4" />
-              </button>
-            </div>
-
-            <div className="flex items-center justify-between px-1 text-[11px] text-[var(--text-dim)]">
-              <span className="capitalize">{category.replace("_", " ")}</span>
-              <span>{filteredEntries.length} items</span>
-            </div>
-          </div>
-
-          {/* Entries Scroll List */}
-          <div className="flex-1 overflow-y-auto p-2 flex flex-col gap-1">
-            {filteredEntries.length > 0 ? (
-              filteredEntries.map((item) => {
-                const isSelected = selectedId === item.id;
-                return (
-                  <div
-                    key={item.id}
-                    onClick={() => setSelectedId(item.id)}
-                    className={`group relative flex items-center justify-between p-2.5 rounded-xl cursor-pointer transition select-none ${isSelected
-                      ? "bg-[var(--bg-elev)] border border-[var(--accent)] shadow-sm"
-                      : "hover:bg-[var(--bg-elev)] border border-transparent"
-                      }`}
-                  >
-                    <div className="flex items-center gap-3 overflow-hidden">
-                      <LetterAvatar
-                        title={item.title}
-                        urls={item.url_patterns}
-                        apps={item.app_patterns}
-                        tags={item.tags}
-                        size="md"
-                      />
-                      <div className="truncate">
-                        <div className="text-xs font-semibold text-[var(--text)] truncate">
-                          {item.title}
-                        </div>
-                        <div className="text-[11px] text-[var(--text-dim)] truncate mt-0.5">
-                          {item.username || item.entry_type.replace("_", " ")}
-                        </div>
-                      </div>
-                    </div>
-
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        handleToggleFavorite(item);
-                      }}
-                      className={`p-1 rounded-lg transition ${item.favorite
-                        ? "text-[var(--warning)] opacity-100"
-                        : "text-[var(--text-dim)] opacity-0 group-hover:opacity-100 hover:text-[var(--warning)]"
-                        }`}
-                    >
-                      <Star className={`w-3.5 h-3.5 ${item.favorite ? "fill-current" : ""}`} />
-                    </button>
-                  </div>
-                );
-              })
-            ) : (
-              <div className="h-full flex flex-col items-center justify-center p-6 text-center text-[var(--text-dim)]">
-                <Key className="w-8 h-8 opacity-30 mb-2" />
-                <p className="text-xs font-medium">No items found</p>
-                <p className="text-[11px] mt-1 opacity-70">
-                  {searchQuery ? "Try a different search term" : "Click + New to add credentials"}
-                </p>
-              </div>
-            )}
+        <section className="flex-1 flex flex-col min-w-0 overflow-hidden">
+          {/* VaultHeader: search, category, sort, new, lock */}
+          <VaultHeader
+            searchQuery={gridSearch}
+            onSearchChange={setGridSearch}
+            category={gridCategory}
+            onCategoryChange={(cat) => {
+              setGridCategory(cat);
+              setExpandedCapsuleId(null);
+            }}
+            sortBy={gridSort}
+            onSortChange={setGridSort}
+            onNewEntry={handleGridNewEntry}
+            onLock={handleLock}
+            entriesCount={gridEntries.length}
+          />
+          {/* CapsuleGrid: responsive animated grid */}
+          <div className="flex-1 overflow-y-auto">
+            <CapsuleGrid
+              entries={gridEntries}
+              expandedId={expandedCapsuleId}
+              onExpand={handleGridExpand}
+              onCollapse={handleGridCollapse}
+              onToggleFavorite={handleGridToggleFavorite}
+              onEdit={handleGridEdit}
+              onDelete={handleGridDelete}
+              searchQuery={debouncedGridSearch}
+              category={gridCategory}
+            />
           </div>
         </section>
       )}
 
-      {/* ── Pane 3: Detail / View / Editor ───────────────────────────────── */}
-      <main className="flex-1 overflow-y-auto bg-[var(--bg-elev)]/30 flex flex-col min-w-0">
-        {category === "health" ? (
+      {/* ── Pane 3: Health / Generator / Settings (not vault grid) ───────── */}
+      {!isVaultCategory(category) && (
+        <main className="flex-1 overflow-y-auto bg-[var(--bg-elev)]/30 flex flex-col min-w-0">
+          {category === "health" ? (
           /* Password Health Dashboard */
           <div className="p-8 max-w-2xl mx-auto w-full flex flex-col gap-6">
             <div className="flex items-center gap-3">
@@ -643,7 +659,7 @@ export function VaultPage() {
             {/* Score card */}
             <div className="glass-card p-6 rounded-2xl border border-[var(--border)] flex items-center justify-between">
               <div>
-                <div className="text-3xl font-extrabold text-[var(--success)] font-mono">
+                <div className="text-3xl font-extrabold text-[var(--text)] font-mono">
                   {entries.length > 0 ? "92 / 100" : "N/A"}
                 </div>
                 <div className="text-xs font-medium mt-1">Excellent Security Score</div>
@@ -651,18 +667,18 @@ export function VaultPage() {
                   {entries.length} items analyzed
                 </div>
               </div>
-              <ShieldCheck className="w-12 h-12 text-[var(--success)] opacity-80" />
+              <ShieldCheck className="w-12 h-12 text-[var(--text)] opacity-80" />
             </div>
 
             {/* Breakdown sections */}
             <div className="grid grid-cols-3 gap-3 text-xs">
               <div className="p-4 rounded-xl bg-[var(--bg-elev)] border border-[var(--border)]">
                 <div className="text-[var(--text-dim)]">Weak Passwords</div>
-                <div className="text-lg font-bold text-[var(--danger)] mt-1 font-mono">0</div>
+                <div className="text-lg font-bold text-[var(--text)] mt-1 font-mono">0</div>
               </div>
               <div className="p-4 rounded-xl bg-[var(--bg-elev)] border border-[var(--border)]">
                 <div className="text-[var(--text-dim)]">Reused Passwords</div>
-                <div className="text-lg font-bold text-[var(--warning)] mt-1 font-mono">0</div>
+                <div className="text-lg font-bold text-[var(--text)] mt-1 font-mono">0</div>
               </div>
               <div className="p-4 rounded-xl bg-[var(--bg-elev)] border border-[var(--border)]">
                 <div className="text-[var(--text-dim)]">Old (&gt;90 days)</div>
@@ -740,12 +756,7 @@ export function VaultPage() {
                 {/* Strength Meter Bar */}
                 <div className="w-full h-1 bg-[var(--bg-hover)] rounded-full overflow-hidden mt-1">
                   <motion.div
-                    className={`h-full ${genStrengthScore > 75
-                      ? "bg-[var(--success)]"
-                      : genStrengthScore > 50
-                        ? "bg-[var(--warning)]"
-                        : "bg-[var(--danger)]"
-                      }`}
+                    className="h-full bg-[var(--text)]"
                     initial={{ width: 0 }}
                     animate={{ width: `${genStrengthScore}%` }}
                     transition={{ duration: 0.3 }}
@@ -754,7 +765,7 @@ export function VaultPage() {
 
                 <div className="flex items-center justify-between text-[11px] text-[var(--text-dim)] mt-1">
                   <span>{genMode === "password" ? `${genLength} characters` : `${genWordCount} words`}</span>
-                  <span className={genStrengthScore > 75 ? "text-[var(--success)]" : genStrengthScore > 50 ? "text-[var(--warning)]" : "text-[var(--danger)]"}>
+                  <span className="text-[var(--text)] font-medium">
                     {genStrengthScore > 75 ? "Strong" : genStrengthScore > 50 ? "Moderate" : "Weak"}
                   </span>
                 </div>
@@ -926,8 +937,8 @@ export function VaultPage() {
                     </div>
                   </div>
                   <span className={`px-2 py-0.5 rounded-full text-[10px] font-semibold ${hasPinConfigured
-                    ? "bg-emerald-500/10 text-emerald-400 border border-emerald-500/20"
-                    : "bg-amber-500/10 text-amber-400 border border-amber-500/20"
+                    ? "bg-[var(--accent)] text-[var(--accent-fg)]"
+                    : "bg-[var(--bg-hover)] text-[var(--text-dim)] border border-[var(--border)]"
                     }`}>
                     {hasPinConfigured ? "Configured" : "Not Set"}
                   </span>
@@ -975,8 +986,8 @@ export function VaultPage() {
                   <span
                     className={`px-2 py-0.5 rounded-full text-[10px] font-semibold shrink-0 ${
                       hasFaceId
-                        ? "bg-emerald-500/10 text-emerald-400 border border-emerald-500/20"
-                        : "bg-amber-500/10 text-amber-400 border border-amber-500/20"
+                        ? "bg-[var(--accent)] text-[var(--accent-fg)]"
+                        : "bg-[var(--bg-hover)] text-[var(--text-dim)] border border-[var(--border)]"
                     }`}
                   >
                     {hasFaceId ? "Configured" : "Not Set"}
@@ -1083,7 +1094,7 @@ export function VaultPage() {
                         const it = entries.find((e) => e.id === selectedEntry.id);
                         if (it) handleToggleFavorite(it);
                       }}
-                      className="text-[var(--warning)] hover:scale-110 transition"
+                      className="text-[var(--text)] hover:scale-110 transition"
                     >
                       <Star className={`w-4 h-4 ${selectedEntry.favorite ? "fill-current" : ""}`} />
                     </button>
@@ -1110,7 +1121,7 @@ export function VaultPage() {
                 <button
                   type="button"
                   onClick={() => setDeleteConfirmId(selectedEntry.id)}
-                  className="p-2 rounded-xl text-danger hover:bg-danger/10 transition border border-danger/20"
+                  className="p-2 rounded-xl text-[var(--text-dim)] hover:text-[var(--text)] hover:bg-[var(--bg-hover)] transition border border-[var(--border)]"
                   title="Delete"
                 >
                   <Trash2 className="w-4 h-4" />
@@ -1309,7 +1320,7 @@ export function VaultPage() {
                 ) : category === "identity" ? (
                   <User className="w-12 h-12 opacity-25 mb-3 text-[var(--accent)]" />
                 ) : category === "favorites" ? (
-                  <Star className="w-12 h-12 opacity-25 mb-3 text-[var(--warning)]" />
+                  <Star className="w-12 h-12 opacity-25 mb-3 text-[var(--text)]" />
                 ) : (
                   <Key className="w-12 h-12 opacity-25 mb-3 text-[var(--accent)]" />
                 )}
@@ -1372,6 +1383,7 @@ export function VaultPage() {
           </div>
         )}
       </main>
+      )}
 
       {/* ── Slide-over Entry Editor ──────────────────────────────────────── */}
       <EntryEditor
@@ -1426,9 +1438,9 @@ export function VaultPage() {
               initial={{ opacity: 0, scale: 0.95 }}
               animate={{ opacity: 1, scale: 1 }}
               exit={{ opacity: 0, scale: 0.95 }}
-              className="w-full max-w-sm glass-card rounded-2xl p-6 border border-danger/30 shadow-2xl relative z-10 bg-[var(--bg-elev)] text-[var(--text)] flex flex-col gap-4"
+              className="w-full max-w-sm glass-card rounded-2xl p-6 border border-[var(--border)] shadow-2xl relative z-10 bg-[var(--bg-elev)] text-[var(--text)] flex flex-col gap-4"
             >
-              <div className="flex items-center gap-3 text-danger">
+              <div className="flex items-center gap-3 text-[var(--text)]">
                 <AlertTriangle className="w-6 h-6 shrink-0" />
                 <h3 className="text-sm font-bold">Delete Item?</h3>
               </div>
@@ -1439,14 +1451,14 @@ export function VaultPage() {
                 <button
                   type="button"
                   onClick={() => setDeleteConfirmId(null)}
-                  className="px-3 py-1.5 rounded-xl text-xs font-medium text-[var(--text-dim)] hover:text-[var(--text)] transition"
+                  className="px-3 py-1.5 rounded-xl text-xs font-medium text-[var(--text-dim)] hover:text-[var(--text)] transition cursor-pointer"
                 >
                   Cancel
                 </button>
                 <button
                   type="button"
                   onClick={() => handleDelete(deleteConfirmId)}
-                  className="px-4 py-1.5 rounded-xl text-xs font-medium text-white bg-danger hover:opacity-90 active:scale-95 transition"
+                  className="hb-btn hb-btn-danger px-4 py-1.5 text-xs font-medium cursor-pointer"
                 >
                   Delete Permanently
                 </button>
