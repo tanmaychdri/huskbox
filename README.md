@@ -1,4 +1,8 @@
-# HuskBox — Offline Password Manager for Windows (working title)
+<p align="center">
+  <img src="public/logo.png" width="128" height="128" alt="HuskBox Logo" />
+</p>
+
+# HuskBox — Offline Password Manager for Windows
 
 A fully offline, beautifully designed password manager for Windows. It spots login forms anywhere on your PC — in any browser or app — and offers to fill them after you confirm with a **PIN** or **Windows Hello** (face / fingerprint). No cloud. No accounts. No browser-stored passwords.
 
