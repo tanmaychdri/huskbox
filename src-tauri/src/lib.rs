@@ -48,6 +48,15 @@ pub fn run() {
             app.manage(detector_state.clone());
             autofill::start_autofill_service(app.handle().clone(), detector_state);
 
+            // Ensure main window has the app icon explicitly applied
+            if let Some(main_win) = app.get_webview_window("main") {
+                if let Some(icon) = app.default_window_icon() {
+                    let _ = main_win.set_icon(icon.clone());
+                } else if let Ok(img) = tauri::image::Image::from_bytes(include_bytes!("../icons/128x128.png")) {
+                    let _ = main_win.set_icon(img);
+                }
+            }
+
             // Ensure popup window starts hidden
             if let Some(popup) = app.get_webview_window("popup") {
                 let _ = popup.hide();
