@@ -37,27 +37,30 @@ Goal: feels like a premium native Windows 11 app — calm, fast, confident. Thin
 
 ```
 ┌──────────────────────────────────────────────────────────────┐
-│ ● Kunji                      🔍 Search…  Ctrl+K     ⚙  🔒    │ title/top bar
-├───────────┬─────────────────────────┬────────────────────────┤
-│ Sidebar   │ List                    │ Detail                 │
-│ All items │ ▢ Gmail      you@…      │  [logo] Gmail          │
-│ Favorites │ ▢ GitHub     dev@…      │  Username  you@…  copy │
-│ Logins    │ ▢ Netflix    fam@…      │  Password  •••••  👁 ⧉ │
-│ Notes     │ …                       │  Website   mail.google │
-│ Cards     │                         │  Tags · Notes · History│
-│ Health    │  + New (Ctrl+N)         │  [Edit] [Delete]       │
-│ Generator │                         │                        │
-│ Settings  │                         │                        │
-└───────────┴─────────────────────────┴────────────────────────┘
+│ ● HuskBox                    🔍 Search…  Ctrl+K     ⚙  🔒    │ title/top bar
+├───────────┬──────────────────────────────────────────────────┤
+│ Sidebar   │ Vault Header (Search, Categories, Sort, New)    │
+│ All items ├──────────────────────────────────────────────────┤
+│ Favorites │ Capsule Grid (Apple-style responsive grid)       │
+│ Logins    │ ┌──────────────┐ ┌──────────────┐ ┌────────────┐ │
+│ Notes     │ │ [Avatar]     │ │ [Avatar]     │ │ [Avatar]   │ │
+│ Cards     │ │ GitHub       │ │ Slack        │ │ AWS        │ │
+│ Health    │ │ octocat      │ │ alice@…      │ │ dev-root   │ │
+│ Generator │ └──────────────┘ └──────────────┘ └────────────┘ │
+│ Settings  │                                                  │
+└───────────┴──────────────────────────────────────────────────┘
 ```
-- Sidebar collapses to icons < 1000 px. List virtualized.
-- Empty states are illustrated with a clear CTA.
+- Responsive CSS Grid: 2 columns (<900px), 3 columns (900-1200px), 4 columns (1200-1600px), 5 columns (>1600px).
+- In-place spring expansion: clicking a capsule expands it to span 2 columns with spring physics (`damping:20, stiffness:300, mass:0.8`), while surrounding capsules reflow dynamically.
+- Accessible 2D keyboard navigation (arrows, Enter to expand, Escape to collapse, focus shifts).
+- Generator / Health / Settings panels remain accessible via the left sidebar.
+- Empty states are illustrated with clear CTAs.
 
 ## 4. Key screens
 
 1. **Onboarding (4 steps):** Welcome → Master password (live strength meter, passphrase suggestion) → PIN + Windows Hello setup (animated Hello check) → Recovery kit (copy/save/print, "I saved it" checkbox). Progress dots, back/next, smooth slide transitions.
 2. **Unlock:** centered card, app logo, animated lock; PIN keypad (also accepts keyboard) and "Use Windows Hello" button; "Use master password" link. Shake animation on wrong PIN.
-3. **Vault list/detail:** as above. Copy → toast "Copied · clears in 15s" with countdown ring.
+3. **Vault grid/capsule detail:** Apple-style capsule grid. Single-item expansion, on-demand secret reveal with 15s auto-clear countdown, copy toast with timer progress.
 4. **Entry editor:** slide-over panel; inline generator button; URL/app patterns as chips; favicon-free by default (offline!) → generate **letter avatars** with a color hashed from the title.
 5. **Generator:** big preview with animated character reveal, sliders for length, toggles, passphrase mode, strength bar.
 6. **Password Health:** donut chart + lists (Weak, Reused, Old) with "Fix" shortcuts.
