@@ -14,6 +14,7 @@ import { Lock, Shield, KeyRound, Eye, EyeOff, Fingerprint, Delete, ArrowRight, A
 import { vaultUnlockMaster, vaultUnlockPin, vaultHasPin, vaultReset, vaultHasFaceId } from "@/lib/tauri";
 import { useVaultStore } from "@/stores/vault";
 import { FaceScannerModal } from "@/components/FaceScannerModal";
+import { HuskLogo } from "@/components/HuskLogo";
 
 export function UnlockPage() {
   const navigate = useNavigate();
@@ -226,11 +227,11 @@ export function UnlockPage() {
         {/* App Logo & Lock Header */}
         <div className="flex flex-col items-center text-center mb-6">
           <div className="relative mb-3">
-            <div className="w-16 h-16 rounded-2xl bg-[var(--bg-hover)] border border-[var(--border)] flex items-center justify-center shadow-inner">
-              <Lock className="w-8 h-8 text-[var(--accent)]" />
+            <div className="w-16 h-16 rounded-2xl bg-[var(--bg-elev)] border border-[var(--border)] flex items-center justify-center shadow-lg">
+              <HuskLogo size={42} color="var(--accent)" tight />
             </div>
-            <div className="absolute -bottom-1 -right-1 w-6 h-6 rounded-full bg-[var(--bg-elev)] border border-[var(--border)] flex items-center justify-center">
-              <Shield className="w-3.5 h-3.5 text-[var(--accent)]" />
+            <div className="absolute -bottom-1 -right-1 w-6 h-6 rounded-full bg-[var(--bg-elev)] border border-[var(--border)] flex items-center justify-center shadow-sm">
+              <Lock className="w-3.5 h-3.5 text-[var(--accent)]" />
             </div>
           </div>
           <h1 className="text-xl font-bold tracking-tight text-[var(--text)]">
@@ -243,7 +244,7 @@ export function UnlockPage() {
 
         {/* Lockout Warning */}
         {lockoutSecs > 0 && (
-          <div className="mb-4 p-3 rounded-xl bg-danger/10 border border-danger/20 flex items-center gap-2 text-xs text-danger">
+          <div className="mb-4 p-3 rounded-xl bg-[var(--bg-hover)] border border-[var(--border)] flex items-center gap-2 text-xs text-[var(--text)]">
             <ShieldAlert className="w-4 h-4 shrink-0" />
             <span>Too many attempts. Locked out for {lockoutSecs}s.</span>
           </div>
@@ -256,7 +257,7 @@ export function UnlockPage() {
               initial={{ opacity: 0, height: 0 }}
               animate={{ opacity: 1, height: "auto" }}
               exit={{ opacity: 0, height: 0 }}
-              className="mb-4 p-3 rounded-xl bg-danger/10 border border-danger/20 flex items-center gap-2 text-xs text-danger overflow-hidden"
+              className="mb-4 p-3 rounded-xl bg-[var(--bg-hover)] border border-[var(--border)] flex items-center gap-2 text-xs text-[var(--text)] overflow-hidden"
             >
               <AlertCircle className="w-4 h-4 shrink-0" />
               <span>{error}</span>
@@ -463,7 +464,7 @@ export function UnlockPage() {
               <button
                 type="button"
                 onClick={() => setShowResetModal(true)}
-                className="text-xs text-[var(--text-dim)] hover:text-[var(--danger)] transition cursor-pointer"
+                className="text-xs text-[var(--text-dim)] hover:text-[var(--text)] transition cursor-pointer"
               >
                 Forgot password?
               </button>
@@ -474,7 +475,7 @@ export function UnlockPage() {
         {/* Security badge at bottom */}
         <div className="mt-8 pt-4 border-t border-[var(--border)]/50 text-center">
           <p className="text-[11px] text-[var(--text-dim)] flex items-center justify-center gap-1.5">
-            <Shield className="w-3 h-3 text-[var(--success)]" />
+            <Shield className="w-3 h-3 text-[var(--text)]" />
             <span>Zero-knowledge · Offline encrypted vault</span>
           </p>
         </div>
@@ -494,7 +495,7 @@ export function UnlockPage() {
                 exit={{ scale: 0.95, opacity: 0 }}
                 className="glass-card max-w-sm w-full p-6 rounded-2xl border border-[var(--border)] shadow-2xl flex flex-col gap-4 text-center"
               >
-                <div className="w-12 h-12 rounded-full bg-red-500/15 border border-red-500/30 text-[var(--danger)] flex items-center justify-center mx-auto">
+                <div className="w-12 h-12 rounded-full bg-[var(--bg-hover)] border border-[var(--border)] text-[var(--text)] flex items-center justify-center mx-auto">
                   <ShieldAlert className="w-6 h-6" />
                 </div>
                 <div>

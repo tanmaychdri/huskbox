@@ -1,11 +1,12 @@
 import { useState, useEffect, useCallback, useRef } from "react";
 import { motion, AnimatePresence } from "framer-motion";
-import { Shield, Check, X, Search, Lock, ArrowRight, ScanFace } from "lucide-react";
+import { Check, X, Search, Lock, ArrowRight, ScanFace } from "lucide-react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { LetterAvatar } from "@/components/LetterAvatar";
 import { EntryListItem, vaultHasFaceId } from "@/lib/tauri";
 import { FaceScannerModal } from "@/components/FaceScannerModal";
+import { HuskLogo } from "@/components/HuskLogo";
 
 interface AutofillContext {
   target_hwnd: number;
@@ -165,8 +166,8 @@ export function PopupApp() {
       {/* Header */}
       <div className="flex items-center justify-between pb-2 border-b border-[var(--border)]/60">
         <div className="flex items-center gap-1.5 overflow-hidden">
-          <div className="w-5 h-5 rounded-md gradient-accent flex items-center justify-center shrink-0">
-            <Shield className="w-3 h-3 text-white" />
+          <div className="w-5 h-5 rounded-md gradient-accent flex items-center justify-center shrink-0 shadow-sm overflow-hidden">
+            <HuskLogo size={13} color="white" tight />
           </div>
           <span className="text-xs font-bold text-[var(--text)] truncate">
             {targetLabel}
@@ -196,9 +197,9 @@ export function PopupApp() {
               initial={{ opacity: 0, scale: 0.9 }}
               animate={{ opacity: 1, scale: 1 }}
               exit={{ opacity: 0 }}
-              className="flex flex-col items-center justify-center py-4 gap-1 text-[var(--success)]"
+              className="flex flex-col items-center justify-center py-4 gap-1 text-[var(--text)]"
             >
-              <div className="w-8 h-8 rounded-full bg-[var(--success)]/15 border border-[var(--success)]/30 flex items-center justify-center">
+              <div className="w-8 h-8 rounded-full bg-[var(--bg-hover)] border border-[var(--border)] flex items-center justify-center">
                 <Check className="w-4 h-4" />
               </div>
               <span className="text-xs font-semibold">Filled into {targetLabel}</span>

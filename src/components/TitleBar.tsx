@@ -5,6 +5,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { Minus, Square, X } from "lucide-react";
 import { useVaultStore } from "@/stores/vault";
 import { vaultLock } from "@/lib/tauri";
+import { HuskLogo } from "@/components/HuskLogo";
 
 export function TitleBar() {
   const { status, lock } = useVaultStore();
@@ -31,10 +32,10 @@ export function TitleBar() {
       {/* App identity */}
       <div data-tauri-drag-region className="flex items-center gap-2.5 pointer-events-none">
         <div
-          className="w-5 h-5 rounded gradient-accent flex items-center justify-center"
+          className="w-5 h-5 rounded-md gradient-accent flex items-center justify-center shadow-sm overflow-hidden"
           aria-hidden="true"
         >
-          <span className="text-white font-bold text-xs">H</span>
+          <HuskLogo size={14} color="#ffffff" tight />
         </div>
         <span
           className="font-semibold text-sm"
@@ -77,10 +78,10 @@ export function TitleBar() {
         </button>
         <button
           onClick={handleClose}
-          className="w-8 h-8 flex items-center justify-center rounded-md hover:bg-red-500/20 transition-colors group cursor-pointer"
+          className="w-8 h-8 flex items-center justify-center rounded-md hover:bg-[var(--bg-hover)] transition-colors group cursor-pointer"
           aria-label="Close"
         >
-          <X size={14} className="group-hover:text-[var(--danger)]" style={{ color: "var(--text-dim)" }} />
+          <X size={14} className="group-hover:text-[var(--text)]" style={{ color: "var(--text-dim)" }} />
         </button>
       </div>
     </div>

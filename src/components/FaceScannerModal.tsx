@@ -457,7 +457,7 @@ export function FaceScannerModal({
             }`}
           >
             {cameraError ? (
-              <div className="p-3 flex flex-col items-center justify-center gap-2 text-danger text-center z-20">
+              <div className="p-3 flex flex-col items-center justify-center gap-2 text-[var(--text)] text-center z-20">
                 <AlertCircle className={compact ? "w-6 h-6" : "w-8 h-8"} />
                 <span className="text-[10px] leading-tight max-w-[170px]">
                   {cameraError.toLowerCase().includes("in use") ||
@@ -468,7 +468,7 @@ export function FaceScannerModal({
                 <button
                   type="button"
                   onClick={restartCamera}
-                  className="mt-1 px-3 py-1 rounded-xl bg-[var(--accent)] text-white text-[11px] font-medium hover:opacity-90 transition flex items-center gap-1.5 cursor-pointer shadow-md"
+                  className="mt-1 px-3 py-1 rounded-xl bg-[var(--accent)] text-[var(--accent-fg)] text-[11px] font-medium hover:opacity-90 transition flex items-center gap-1.5 cursor-pointer shadow-md"
                 >
                   <RefreshCw className="w-3 h-3" />
                   <span>Retry Camera</span>
@@ -581,9 +581,9 @@ export function FaceScannerModal({
             <motion.div
               initial={{ opacity: 0, y: -4 }}
               animate={{ opacity: 1, y: 0 }}
-              className="mt-1 px-3 py-1.5 rounded-xl bg-amber-500/15 border border-amber-500/30 text-amber-300 text-[11px] flex items-center gap-2 max-w-[280px] text-left leading-tight"
+              className="mt-1 px-3 py-1.5 rounded-xl bg-[var(--bg-hover)] border border-[var(--border)] text-[var(--text)] text-[11px] flex items-center gap-2 max-w-[280px] text-left leading-tight"
             >
-              <AlertCircle className="w-4 h-4 shrink-0 text-amber-400" />
+              <AlertCircle className="w-4 h-4 shrink-0 text-[var(--text)]" />
               <span>Camera feed is black. Check if your laptop webcam privacy shutter/slider is open!</span>
             </motion.div>
           )}

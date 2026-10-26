@@ -10,6 +10,7 @@ import { motion, AnimatePresence } from "framer-motion";
 import { Eye, EyeOff, Copy, Check, Shield, Key, Lock, ChevronRight, ChevronLeft, RefreshCw } from "lucide-react";
 import { vaultCreate } from "@/lib/tauri";
 import { useVaultStore } from "@/stores/vault";
+import { HuskLogo } from "@/components/HuskLogo";
 
 const STEPS = ["Welcome", "Master Password", "PIN Setup", "Recovery Kit"];
 
@@ -196,8 +197,8 @@ export function OnboardingPage() {
               {/* ── Step 0: Welcome ── */}
               {step === 0 && (
                 <div className="flex flex-col items-center text-center gap-5 flex-1 justify-center py-2">
-                  <div className="w-16 h-16 rounded-2xl gradient-accent flex items-center justify-center shadow-app">
-                    <Lock size={32} color="white" strokeWidth={2} />
+                  <div className="w-16 h-16 rounded-2xl gradient-accent flex items-center justify-center shadow-app overflow-hidden">
+                    <HuskLogo size={36} color="white" tight />
                   </div>
                   <div>
                     <h1 className="text-xl font-bold mb-1.5" style={{ color: "var(--text)" }}>

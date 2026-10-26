@@ -4,16 +4,10 @@
 import { CompanyLogo, findPresetForEntry } from "./CompanyLogo";
 
 const PALETTES = [
-  { bg: "#3B82F6", fg: "#FFFFFF" }, // Blue
-  { bg: "#8B5CF6", fg: "#FFFFFF" }, // Purple
-  { bg: "#EC4899", fg: "#FFFFFF" }, // Pink
-  { bg: "#10B981", fg: "#FFFFFF" }, // Emerald
-  { bg: "#F59E0B", fg: "#FFFFFF" }, // Amber
-  { bg: "#06B6D4", fg: "#FFFFFF" }, // Cyan
-  { bg: "#6366F1", fg: "#FFFFFF" }, // Indigo
-  { bg: "#14B8A6", fg: "#FFFFFF" }, // Teal
-  { bg: "#F97316", fg: "#FFFFFF" }, // Orange
-  { bg: "#84CC16", fg: "#FFFFFF" }, // Lime
+  { bg: "var(--bg-elev)", fg: "var(--text)" },
+  { bg: "var(--bg-hover)", fg: "var(--text)" },
+  { bg: "color-mix(in srgb, var(--bg-hover) 85%, var(--text))", fg: "var(--text)" },
+  { bg: "color-mix(in srgb, var(--bg-elev) 80%, var(--border))", fg: "var(--text)" },
 ];
 
 function hashString(str: string): number {
@@ -78,7 +72,7 @@ export function LetterAvatar({
 
   return (
     <div
-      className={`flex items-center justify-center font-bold font-mono select-none shadow-sm shrink-0 ${sizeClasses} ${className}`}
+      className={`flex items-center justify-center font-bold font-mono select-none shadow-sm shrink-0 border border-[var(--border)] ${sizeClasses} ${className}`}
       style={{
         backgroundColor: palette.bg,
         color: palette.fg,

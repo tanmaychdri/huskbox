@@ -561,7 +561,7 @@ export function EntryEditor({
                                 <button
                                   type="button"
                                   onClick={() => setUrls(urls.filter((_, idx) => idx !== i))}
-                                  className="text-[var(--text-dim)] hover:text-danger cursor-pointer ml-1"
+                                  className="text-[var(--text-dim)] hover:text-[var(--text)] cursor-pointer ml-1"
                                 >
                                   ×
                                 </button>
@@ -808,7 +808,7 @@ export function EntryEditor({
                                       <button
                                         type="button"
                                         onClick={() => setApps(apps.filter((_, idx) => idx !== i))}
-                                        className="text-[var(--text-dim)] hover:text-danger cursor-pointer ml-1"
+                                        className="text-[var(--text-dim)] hover:text-[var(--text)] cursor-pointer ml-1"
                                       >
                                         ×
                                       </button>
@@ -903,7 +903,7 @@ export function EntryEditor({
                     <button
                       type="submit"
                       disabled={saving || !title.trim()}
-                      className="px-5 py-2 rounded-xl text-xs font-semibold text-white bg-[var(--accent)] hover:opacity-90 active:scale-95 transition flex items-center gap-1.5 shadow-md disabled:opacity-40 cursor-pointer"
+                      className="px-5 py-2 rounded-xl text-xs font-semibold text-[var(--accent-fg)] bg-[var(--accent)] hover:opacity-90 active:scale-95 transition flex items-center gap-1.5 shadow-md disabled:opacity-40 cursor-pointer"
                     >
                       <Save className="w-4 h-4" />
                       <span>{saving ? "Saving..." : "Save Item"}</span>
@@ -936,7 +936,7 @@ export function EntryEditor({
               {/* Header */}
               <div className="flex items-center justify-between p-4 border-b border-[var(--border)] shrink-0">
                 <div className="flex items-center gap-2.5">
-                  <div className="w-7 h-7 rounded-lg gradient-accent flex items-center justify-center text-white shrink-0">
+                  <div className="w-7 h-7 rounded-lg gradient-accent flex items-center justify-center text-[var(--accent-fg)] shrink-0">
                     <Sparkles className="w-4 h-4" />
                   </div>
                   <div>

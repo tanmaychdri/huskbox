@@ -591,7 +591,7 @@ export function CompanyLogo({
 
   return (
     <div
-      className={`flex items-center justify-center select-none shadow-sm shrink-0 transition-transform overflow-hidden ${sizeCfg.container} ${className}`}
+      className={`company-logo flex items-center justify-center select-none shadow-sm shrink-0 transition-transform overflow-hidden ${sizeCfg.container} ${className}`}
       style={{
         background: def.bg,
         border: def.border ? `1px solid ${def.border}` : "none",
