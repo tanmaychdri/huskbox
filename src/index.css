@@ -989,11 +989,3 @@ html, body {
   }
 }
 
-/* Company logo monochrome theme */
-.company-logo {
-  filter: grayscale(100%);
-  transition: filter 200ms ease;
-}
-.company-logo:hover {
-  filter: grayscale(0%);
-}
