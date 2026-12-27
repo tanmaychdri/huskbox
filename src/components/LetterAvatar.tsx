@@ -1,7 +1,7 @@
 // components/LetterAvatar.tsx — Offline account avatar with authentic company logos & letter fallback
 // Strict zero-network rule: never fetch remote favicons.
 
-import { CompanyLogo, findPresetForEntry } from "./CompanyLogo";
+import { CompanyLogo, findBrandIconForEntry } from "./CompanyLogo";
 
 const PALETTES = [
   { bg: "var(--bg-elev)", fg: "var(--text)" },
@@ -38,8 +38,8 @@ export function LetterAvatar({
   size = "md",
   className = "",
 }: LetterAvatarProps) {
-  // Check if this account corresponds to any of our preset companies
-  const preset = findPresetForEntry({
+  // Check if this account corresponds to any of our 85 bundled real brand icons
+  const brandId = findBrandIconForEntry({
     presetId,
     title,
     urls,
@@ -47,10 +47,10 @@ export function LetterAvatar({
     tags,
   });
 
-  if (preset) {
+  if (brandId) {
     return (
       <CompanyLogo
-        presetId={preset.id}
+        presetId={brandId}
         size={size}
         className={className}
       />

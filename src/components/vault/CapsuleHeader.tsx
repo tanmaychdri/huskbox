@@ -61,7 +61,13 @@ export function CapsuleHeader({
 
       {/* ── Avatar + title ────────────────────────────────────────────── */}
       <div className="capsule-header__identity">
-        <LetterAvatar title={entry.title} size="xl" />
+        <LetterAvatar
+          title={entry.title}
+          urls={entry.url_patterns}
+          apps={entry.app_patterns}
+          tags={entry.tags}
+          size="xl"
+        />
         <div className="capsule-header__title-wrap">
           <h2 className="capsule-header__title">{entry.title}</h2>
           <button

@@ -44,7 +44,13 @@ export function CollapsedCapsule({ entry, onToggleFavorite }: CollapsedCapsulePr
 
       {/* ── Main content ──────────────────────────────────────────────── */}
       <div className="collapsed-capsule__body">
-        <LetterAvatar title={entry.title} size="lg" />
+        <LetterAvatar
+          title={entry.title}
+          urls={entry.url_patterns}
+          apps={entry.app_patterns}
+          tags={entry.tags}
+          size="lg"
+        />
         <div className="collapsed-capsule__text">
           <p className="collapsed-capsule__title">{entry.title}</p>
           {entry.username && (
