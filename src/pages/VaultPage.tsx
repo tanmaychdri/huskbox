@@ -10,7 +10,7 @@ import {
   Star, Key, FileText, CreditCard, User, Search, Plus,
   Activity, Dna, Settings, Lock, Eye, EyeOff, Copy, Check,
   Trash2, Edit3, Globe, AppWindow, Clock, Tag,
-  AlertTriangle, ShieldCheck, Sun, Moon, ScanFace, RefreshCw
+  AlertTriangle, ShieldCheck, Sun, Moon, ScanFace, RefreshCw, Upload
 } from "lucide-react";
 import {
   entriesList, entryGetFull, entryReveal, entrySave, entryDelete,
@@ -24,6 +24,7 @@ import { LetterAvatar } from "@/components/LetterAvatar";
 import { EntryEditor } from "@/components/EntryEditor";
 import { CommandPalette } from "@/components/CommandPalette";
 import { FaceScannerModal } from "@/components/FaceScannerModal";
+import { ImportCsvModal } from "@/components/ImportCsvModal";
 import { useToast } from "@/components/Toast";
 import { VaultHeader, CapsuleGrid } from "@/components/vault";
 import { useDebounce } from "@/hooks/useDebounce";
@@ -65,6 +66,7 @@ export function VaultPage() {
   const [editorOpen, setEditorOpen] = useState(false);
   const [editingEntry, setEditingEntry] = useState<Entry | null>(null);
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
+  const [importModalOpen, setImportModalOpen] = useState(false);
   const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(null);
 
   // Settings
@@ -620,6 +622,7 @@ export function VaultPage() {
             sortBy={gridSort}
             onSortChange={setGridSort}
             onNewEntry={handleGridNewEntry}
+            onImportCsv={() => setImportModalOpen(true)}
             onLock={handleLock}
             entriesCount={gridEntries.length}
           />
@@ -1069,6 +1072,31 @@ export function VaultPage() {
                 </div>
               </div>
             </div>
+
+            {/* Data & Import Card */}
+            <div className="glass-card p-5 rounded-2xl border border-[var(--border)] flex flex-col gap-4">
+              <h2 className="text-xs font-semibold text-[var(--text-dim)] uppercase tracking-wider">
+                Data &amp; Import
+              </h2>
+
+              <div className="flex items-center justify-between gap-4 py-1">
+                <div>
+                  <div className="text-xs font-medium">Import from Browser CSV</div>
+                  <div className="text-[11px] text-[var(--text-dim)] mt-0.5 leading-relaxed">
+                    Import saved logins directly from CSV files exported by Chrome, Edge, Brave,
+                    Firefox, Safari, or Bitwarden. Encrypted locally with zero network access.
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setImportModalOpen(true)}
+                  className="hb-btn hb-btn-secondary px-3.5 py-2 text-xs font-medium flex items-center gap-1.5 shrink-0 cursor-pointer"
+                >
+                  <Upload className="w-3.5 h-3.5" />
+                  <span>Import CSV</span>
+                </button>
+              </div>
+            </div>
           </div>
         ) : (selectedEntry && filteredEntries.some((e) => e.id === selectedEntry.id)) ? (
           /* Single Entry Detail View */
@@ -1411,6 +1439,7 @@ export function VaultPage() {
           setGeneratorPasswordForNewItem(undefined);
           setEditorOpen(true);
         }}
+        onImportCsv={() => setImportModalOpen(true)}
         onLock={handleLock}
         onOpenGenerator={() => handleSelectCategory("generator")}
         onOpenSettings={() => handleSelectCategory("settings")}
@@ -1482,6 +1511,19 @@ export function VaultPage() {
               ? "Face ID successfully configured! You can now quick-unlock with your face."
               : "Face ID verified successfully!",
             type: "success",
+          });
+        }}
+      />
+
+      {/* Browser CSV Import Modal */}
+      <ImportCsvModal
+        isOpen={importModalOpen}
+        onClose={() => setImportModalOpen(false)}
+        onImported={(summary) => {
+          void fetchEntries();
+          showToast({
+            type: "success",
+            title: `Imported ${summary.imported_count} ${summary.imported_count === 1 ? "login" : "logins"} from ${summary.format}`,
           });
         }}
       />

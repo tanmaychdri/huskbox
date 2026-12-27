@@ -88,6 +88,9 @@ pub fn run() {
             commands::entry_reveal,
             commands::entry_save,
             commands::entry_delete,
+            // Browser CSV Import
+            commands::vault_preview_csv,
+            commands::vault_import_csv,
             // Generator
             commands::generator_generate,
             // Crypto utils

@@ -59,6 +59,40 @@ export interface VaultCreateResult {
   recovery_key_display: string;
 }
 
+export interface ImportOptions {
+  skip_duplicates: boolean;
+  default_tag?: string | null;
+}
+
+export interface CsvPreviewRow {
+  title: string;
+  username?: string;
+  url?: string;
+  has_password: boolean;
+  is_duplicate: boolean;
+  skipped: boolean;
+  skip_reason?: string;
+}
+
+export interface CsvImportPreview {
+  format: string;
+  headers: string[];
+  total_rows: number;
+  ready_count: number;
+  duplicate_count: number;
+  skipped_count: number;
+  sample_rows: CsvPreviewRow[];
+}
+
+export interface ImportSummary {
+  format: string;
+  total_rows: number;
+  imported_count: number;
+  duplicate_count: number;
+  skipped_count: number;
+  errors: string[];
+}
+
 // ── Vault ──────────────────────────────────────────────────────────────────────
 
 export const vaultExists = () => invoke<boolean>("vault_exists");
@@ -126,6 +160,20 @@ export const entrySave = (draft: EntryDraft) =>
 
 export const entryDelete = (id: string) =>
   invoke<void>("entry_delete", { id });
+
+// ── CSV Import ─────────────────────────────────────────────────────────────────
+
+export const vaultPreviewCsv = (csvContent: string, options?: ImportOptions) =>
+  invoke<CsvImportPreview>("vault_preview_csv", {
+    csvContent,
+    options: options ?? null,
+  });
+
+export const vaultImportCsv = (csvContent: string, options?: ImportOptions) =>
+  invoke<ImportSummary>("vault_import_csv", {
+    csvContent,
+    options: options ?? null,
+  });
 
 // ── Generator ──────────────────────────────────────────────────────────────────
 

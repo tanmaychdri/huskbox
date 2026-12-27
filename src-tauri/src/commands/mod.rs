@@ -16,7 +16,10 @@ use crate::crypto::{
     recovery::{generate_recovery_key, recovery_key_display},
     rng::random_key_256,
 };
-use crate::vault::{VaultStore, EntryDraft};
+use crate::vault::{
+    CsvImportPreview, EntryDraft, ImportOptions, ImportSummary, VaultStore,
+    import_csv_into_store, preview_csv,
+};
 use crate::vault::model::EntryListItem;
 use crate::auth::{HelloAuth, SessionState};
 use crate::auth::session::UnlockMethod;
@@ -465,6 +468,31 @@ pub fn entry_save(draft: EntryDraft, state: State<AppState>) -> Result<String, S
 pub fn entry_delete(id: String, state: State<AppState>) -> Result<(), String> {
     let uuid = id.parse::<Uuid>().map_err(|e| e.to_string())?;
     state.vault.entry_delete(&uuid).map_err(|e| e.to_string())
+}
+
+/// Preview a browser-exported CSV file without returning plaintext passwords.
+#[tauri::command]
+pub fn vault_preview_csv(
+    csv_content: String,
+    options: Option<ImportOptions>,
+    state: State<AppState>,
+) -> Result<CsvImportPreview, String> {
+    let content = zeroize::Zeroizing::new(csv_content);
+    let opts = options.unwrap_or_default();
+    let existing = state.vault.entries_list(None).map_err(|e| e.to_string())?;
+    preview_csv(&content, &existing, &opts).map_err(|e| e.to_string())
+}
+
+/// Import credentials from a browser-exported CSV file directly into the encrypted vault.
+#[tauri::command]
+pub fn vault_import_csv(
+    csv_content: String,
+    options: Option<ImportOptions>,
+    state: State<AppState>,
+) -> Result<ImportSummary, String> {
+    let content = zeroize::Zeroizing::new(csv_content);
+    let opts = options.unwrap_or_default();
+    import_csv_into_store(&state.vault, &content, &opts).map_err(|e| e.to_string())
 }
 
 // ── Generator command ─────────────────────────────────────────────────────────

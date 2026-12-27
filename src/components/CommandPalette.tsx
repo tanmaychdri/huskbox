@@ -3,7 +3,7 @@
 
 import { useState, useEffect, useMemo, useRef } from "react";
 import { motion, AnimatePresence } from "framer-motion";
-import { Search, Plus, Lock, Dna, Activity, Settings, ExternalLink } from "lucide-react";
+import { Search, Plus, Lock, Dna, Activity, Settings, ExternalLink, Upload } from "lucide-react";
 import { useVaultStore } from "@/stores/vault";
 import { LetterAvatar } from "./LetterAvatar";
 import type { EntryListItem } from "@/lib/tauri";
@@ -12,6 +12,7 @@ interface CommandPaletteProps {
   isOpen: boolean;
   onClose: () => void;
   onNewEntry: () => void;
+  onImportCsv?: () => void;
   onLock: () => void;
   onOpenGenerator: () => void;
   onOpenSettings: () => void;
@@ -23,6 +24,7 @@ export function CommandPalette({
   isOpen,
   onClose,
   onNewEntry,
+  onImportCsv,
   onLock,
   onOpenGenerator,
   onOpenSettings,
@@ -53,6 +55,17 @@ export function CommandPalette({
       run: onNewEntry,
       shortcut: "Ctrl+N",
     },
+    ...(onImportCsv
+      ? [
+          {
+            id: "import-csv",
+            title: "Import Browser CSV",
+            subtitle: "Import passwords from Chrome, Edge, Firefox, Safari, or Bitwarden",
+            icon: Upload,
+            run: onImportCsv,
+          },
+        ]
+      : []),
     {
       id: "generator",
       title: "Password Generator",
@@ -82,7 +95,7 @@ export function CommandPalette({
       run: onLock,
       shortcut: "Ctrl+L",
     },
-  ], [onNewEntry, onOpenGenerator, onOpenHealth, onOpenSettings, onLock]);
+  ], [onNewEntry, onImportCsv, onOpenGenerator, onOpenHealth, onOpenSettings, onLock]);
 
   // Filter actions and entries by query
   const filteredActions = useMemo(() => {

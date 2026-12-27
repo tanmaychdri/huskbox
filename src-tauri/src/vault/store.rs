@@ -312,6 +312,86 @@ impl VaultStore {
         Ok(id)
     }
 
+    /// Atomically encrypt and insert a batch of entries (e.g. from CSV import).
+    /// Zeroizes each draft's plaintext password and notes immediately after encryption.
+    pub fn entries_import_batch(&self, drafts: &mut [EntryDraft]) -> Result<usize, AppError> {
+        self.require_open()?;
+        let field_key = zeroize::Zeroizing::new(self.get_field_key()?);
+        let now = Utc::now().to_rfc3339();
+
+        let mut guard = self
+            .conn
+            .lock()
+            .map_err(|_| AppError::Vault("Vault connection lock poisoned".to_string()))?;
+        let conn = guard.as_mut().ok_or(AppError::VaultLocked)?;
+        let tx = conn.transaction().map_err(AppError::Database)?;
+
+        let mut inserted = 0usize;
+        {
+            let mut stmt = tx
+                .prepare(
+                    "INSERT INTO entries
+                        (id, entry_type, title, username, password_enc, url_patterns, app_patterns,
+                         notes_enc, tags, favorite, created_at, updated_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?11)",
+                )
+                .map_err(AppError::Database)?;
+
+            for draft in drafts.iter_mut() {
+                let id = draft.id.unwrap_or_else(Uuid::new_v4);
+                let url_patterns = serde_json::to_string(&draft.url_patterns)?;
+                let app_patterns = serde_json::to_string(&draft.app_patterns)?;
+                let tags = serde_json::to_string(&draft.tags)?;
+
+                let password_enc = match draft.password.as_mut() {
+                    Some(pw) => {
+                        let enc = if !pw.is_empty() {
+                            Some(encrypt_str(&field_key, pw)?)
+                        } else {
+                            None
+                        };
+                        pw.zeroize();
+                        enc
+                    }
+                    None => None,
+                };
+
+                let notes_enc = match draft.notes.as_mut() {
+                    Some(notes) => {
+                        let enc = if !notes.is_empty() {
+                            Some(encrypt_str(&field_key, notes)?)
+                        } else {
+                            None
+                        };
+                        notes.zeroize();
+                        enc
+                    }
+                    None => None,
+                };
+
+                stmt.execute(params![
+                    id.to_string(),
+                    draft.entry_type.to_string(),
+                    draft.title,
+                    draft.username,
+                    password_enc,
+                    url_patterns,
+                    app_patterns,
+                    notes_enc,
+                    tags,
+                    draft.favorite as i32,
+                    now,
+                ])
+                .map_err(AppError::Database)?;
+
+                inserted += 1;
+            }
+        }
+
+        tx.commit().map_err(AppError::Database)?;
+        Ok(inserted)
+    }
+
     /// Delete an entry and its password history.
     pub fn entry_delete(&self, id: &Uuid) -> Result<(), AppError> {
         self.require_open()?;
