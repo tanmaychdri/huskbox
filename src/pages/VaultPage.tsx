@@ -10,7 +10,7 @@ import {
   Star, Key, FileText, CreditCard, User, Search, Plus,
   Activity, Dna, Settings, Lock, Eye, EyeOff, Copy, Check,
   Trash2, Edit3, Globe, AppWindow, Clock, Tag,
-  AlertTriangle, ShieldCheck, Sun, Moon, ScanFace, RefreshCw, Download
+  AlertTriangle, ShieldCheck, Sun, Moon, ScanFace, RefreshCw, Download, Upload
 } from "lucide-react";
 import {
   entriesList, entryGetFull, entryReveal, entrySave, entryDelete,
@@ -25,6 +25,7 @@ import { EntryEditor } from "@/components/EntryEditor";
 import { CommandPalette } from "@/components/CommandPalette";
 import { FaceScannerModal } from "@/components/FaceScannerModal";
 import { ImportCsvModal } from "@/components/ImportCsvModal";
+import { ExportCsvModal } from "@/components/ExportCsvModal";
 import { useToast } from "@/components/Toast";
 import { VaultHeader, CapsuleGrid } from "@/components/vault";
 import { useDebounce } from "@/hooks/useDebounce";
@@ -67,6 +68,7 @@ export function VaultPage() {
   const [editingEntry, setEditingEntry] = useState<Entry | null>(null);
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   const [importModalOpen, setImportModalOpen] = useState(false);
+  const [exportModalOpen, setExportModalOpen] = useState(false);
   const [purgeModalOpen, setPurgeModalOpen] = useState(false);
   const [purgeAllTypes, setPurgeAllTypes] = useState(false);
   const [purgeConfirmText, setPurgeConfirmText] = useState("");
@@ -654,6 +656,7 @@ export function VaultPage() {
             onSortChange={setGridSort}
             onNewEntry={handleGridNewEntry}
             onImportCsv={() => setImportModalOpen(true)}
+            onExportCsv={() => setExportModalOpen(true)}
             onLock={handleLock}
             entriesCount={gridEntries.length}
           />
@@ -1130,6 +1133,25 @@ export function VaultPage() {
 
               <div className="flex items-center justify-between gap-4 pt-3 border-t border-[var(--border)]/50">
                 <div>
+                  <div className="text-xs font-medium">Export Vault to CSV</div>
+                  <div className="text-[11px] text-[var(--text-dim)] mt-0.5 leading-relaxed">
+                    Save a browser-compatible CSV backup ({entries.length}{" "}
+                    {entries.length === 1 ? "item" : "items"}) directly to your Downloads folder.
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  disabled={entries.length === 0}
+                  onClick={() => setExportModalOpen(true)}
+                  className="hb-btn hb-btn-secondary px-3.5 py-2 text-xs font-medium flex items-center gap-1.5 shrink-0 cursor-pointer disabled:opacity-40"
+                >
+                  <Upload className="w-3.5 h-3.5" />
+                  <span>Export CSV</span>
+                </button>
+              </div>
+
+              <div className="flex items-center justify-between gap-4 pt-3 border-t border-[var(--border)]/50">
+                <div>
                   <div className="text-xs font-medium">Purge All Passwords</div>
                   <div className="text-[11px] text-[var(--text-dim)] mt-0.5 leading-relaxed">
                     Permanently delete all saved logins ({counts.login}) from your vault while
@@ -1494,6 +1516,7 @@ export function VaultPage() {
           setEditorOpen(true);
         }}
         onImportCsv={() => setImportModalOpen(true)}
+        onExportCsv={() => setExportModalOpen(true)}
         onLock={handleLock}
         onOpenGenerator={() => handleSelectCategory("generator")}
         onOpenSettings={() => handleSelectCategory("settings")}
@@ -1681,6 +1704,20 @@ export function VaultPage() {
           showToast({
             type: "success",
             title: `Imported ${summary.imported_count} ${summary.imported_count === 1 ? "login" : "logins"} from ${summary.format}`,
+          });
+        }}
+      />
+
+      {/* Browser CSV Export Modal */}
+      <ExportCsvModal
+        isOpen={exportModalOpen}
+        loginCount={counts.login}
+        totalCount={entries.length}
+        onClose={() => setExportModalOpen(false)}
+        onExported={(summary) => {
+          showToast({
+            type: "success",
+            title: `Exported ${summary.exported_count} ${summary.exported_count === 1 ? "item" : "items"} to Downloads`,
           });
         }}
       />

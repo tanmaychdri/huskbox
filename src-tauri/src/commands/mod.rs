@@ -6,7 +6,7 @@
 
 use std::path::PathBuf;
 use std::sync::Mutex;
-use tauri::State;
+use tauri::{AppHandle, Manager, State};
 use uuid::Uuid;
 
 use crate::error::AppError;
@@ -17,8 +17,8 @@ use crate::crypto::{
     rng::random_key_256,
 };
 use crate::vault::{
-    CsvImportPreview, EntryDraft, ImportOptions, ImportSummary, VaultStore,
-    import_csv_into_store, preview_csv,
+    CsvImportPreview, EntryDraft, ExportOptions, ExportSummary, ImportOptions, ImportSummary,
+    VaultStore, export_csv_to_dir, import_csv_into_store, preview_csv,
 };
 use crate::vault::model::EntryListItem;
 use crate::auth::{HelloAuth, SessionState};
@@ -502,6 +502,25 @@ pub fn vault_purge_entries(
     state: State<AppState>,
 ) -> Result<usize, String> {
     state.vault.entries_purge(logins_only).map_err(|e| e.to_string())
+}
+
+/// Export vault entries directly to a browser-compatible CSV file in Downloads.
+/// Plaintext passwords are written directly by Rust and never returned to the frontend.
+#[tauri::command]
+pub fn vault_export_csv(
+    options: Option<ExportOptions>,
+    app: AppHandle,
+    state: State<AppState>,
+) -> Result<ExportSummary, String> {
+    let opts = options.unwrap_or_default();
+    let target_dir = app
+        .path()
+        .download_dir()
+        .or_else(|_| app.path().document_dir())
+        .or_else(|_| app.path().home_dir())
+        .map_err(|e| format!("Could not locate Downloads folder: {e}"))?;
+
+    export_csv_to_dir(&state.vault, &target_dir, opts.logins_only).map_err(|e| e.to_string())
 }
 
 // ── Generator command ─────────────────────────────────────────────────────────

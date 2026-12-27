@@ -1,7 +1,7 @@
 // src/components/vault/VaultHeader.tsx
 // Task 5 — Top bar with search, category filter, sort dropdown, and action buttons
 
-import { Search, Plus, Lock, ChevronDown, Download } from 'lucide-react';
+import { Search, Plus, Lock, ChevronDown, Download, Upload } from 'lucide-react';
 import type { CategoryFilter, SortOption } from './types';
 
 interface VaultHeaderProps {
@@ -13,6 +13,7 @@ interface VaultHeaderProps {
   onSortChange: (sort: SortOption) => void;
   onNewEntry: () => void;
   onImportCsv?: () => void;
+  onExportCsv?: () => void;
   onLock: () => void;
   entriesCount: number;
 }
@@ -44,6 +45,7 @@ export function VaultHeader({
   onSortChange,
   onNewEntry,
   onImportCsv,
+  onExportCsv,
   onLock,
   entriesCount,
 }: VaultHeaderProps) {
@@ -115,6 +117,19 @@ export function VaultHeader({
             >
               <Download size={15} aria-hidden="true" />
               <span>Import</span>
+            </button>
+          )}
+
+          {onExportCsv && (
+            <button
+              id="vault-export-csv"
+              className="hb-btn hb-btn-secondary vault-header__action-btn"
+              onClick={onExportCsv}
+              aria-label="Export passwords to CSV"
+              title="Export to CSV"
+            >
+              <Upload size={15} aria-hidden="true" />
+              <span>Export</span>
             </button>
           )}
 

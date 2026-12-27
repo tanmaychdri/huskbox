@@ -88,9 +88,10 @@ pub fn run() {
             commands::entry_reveal,
             commands::entry_save,
             commands::entry_delete,
-            // Browser CSV Import
+            // Browser CSV Import / Export / Purge
             commands::vault_preview_csv,
             commands::vault_import_csv,
+            commands::vault_export_csv,
             commands::vault_purge_entries,
             // Generator
             commands::generator_generate,

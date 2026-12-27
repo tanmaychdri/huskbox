@@ -93,6 +93,15 @@ export interface ImportSummary {
   errors: string[];
 }
 
+export interface ExportOptions {
+  logins_only: boolean;
+}
+
+export interface ExportSummary {
+  path: string;
+  exported_count: number;
+}
+
 // ── Vault ──────────────────────────────────────────────────────────────────────
 
 export const vaultExists = () => invoke<boolean>("vault_exists");
@@ -172,6 +181,11 @@ export const vaultPreviewCsv = (csvContent: string, options?: ImportOptions) =>
 export const vaultImportCsv = (csvContent: string, options?: ImportOptions) =>
   invoke<ImportSummary>("vault_import_csv", {
     csvContent,
+    options: options ?? null,
+  });
+
+export const vaultExportCsv = (options?: ExportOptions) =>
+  invoke<ExportSummary>("vault_export_csv", {
     options: options ?? null,
   });
 
