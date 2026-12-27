@@ -122,12 +122,12 @@ export function CapsuleGrid({
       style={{
         display: 'grid',
         gridTemplateColumns: `repeat(${columns}, 1fr)`,
-        gridAutoRows: 'min-content',
+        gridAutoRows: '140px',
         alignContent: 'start',
         gridAutoFlow: 'dense',
         gap: '16px',
         padding: '24px',
-        alignItems: 'start',
+        alignItems: 'stretch',
       }}
       role="list"
       aria-label="Password vault entries"
@@ -146,6 +146,7 @@ export function CapsuleGrid({
               entry={entry}
               isExpanded={expandedId === entry.id}
               index={index}
+              columns={columns}
               onExpand={() => handleExpand(entry.id)}
               onCollapse={onCollapse}
               onToggleFavorite={() => onToggleFavorite(entry.id)}

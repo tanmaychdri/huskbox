@@ -82,6 +82,31 @@ export function EntryEditor({
   const [showAllPresetsModal, setShowAllPresetsModal] = useState(false);
   const [presetSearch, setPresetSearch] = useState("");
   const usernameInputRef = useRef<HTMLInputElement>(null);
+  const tabContentRef = useRef<HTMLDivElement>(null);
+  const [tabContentHeight, setTabContentHeight] = useState<number | undefined>(undefined);
+
+  // Track the active tab panel's height so the modal resizes smoothly on tab change.
+  // Uses pure CSS transitions instead of nested Framer Motion AnimatePresence/layoutId
+  // so closing the modal never stalls or leaves an invisible overlay behind.
+  useEffect(() => {
+    if (!isOpen) {
+      return;
+    }
+    const el = tabContentRef.current;
+    if (!el || typeof ResizeObserver === "undefined") {
+      return;
+    }
+    const updateHeight = () => {
+      const next = el.offsetHeight;
+      if (next > 0) {
+        setTabContentHeight(next);
+      }
+    };
+    updateHeight();
+    const observer = new ResizeObserver(updateHeight);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [isOpen, entryType, selectedPreset, urls.length]);
 
   // Synchronize state when opening or editing
   useEffect(() => {
@@ -304,13 +329,17 @@ export function EntryEditor({
     <>
       <AnimatePresence>
         {isOpen && (
-          <div className="fixed inset-0 z-40 flex items-center justify-center p-3 sm:p-5">
+          <motion.div
+            key="entry-editor-overlay"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0, pointerEvents: "none" }}
+            transition={{ duration: 0.16, ease: "easeOut" }}
+            className="fixed inset-0 z-40 flex items-center justify-center p-4 sm:p-6"
+          >
             {/* Elegant, balanced backdrop */}
-            <motion.div
+            <div
               className="fixed inset-0 bg-black/50 backdrop-blur-sm"
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              exit={{ opacity: 0 }}
               onClick={onClose}
             />
 
@@ -319,8 +348,8 @@ export function EntryEditor({
               initial={{ opacity: 0, scale: 0.96, y: 12 }}
               animate={{ opacity: 1, scale: 1, y: 0 }}
               exit={{ opacity: 0, scale: 0.96, y: 12 }}
-              transition={{ duration: 0.2, ease: "easeOut" }}
-              className="w-full max-w-[560px] max-h-[88vh] glass-card border border-[var(--border)] rounded-2xl shadow-2xl relative z-10 flex flex-col bg-[var(--bg-elev)] text-[var(--text)] overflow-hidden"
+              transition={{ duration: 0.18, ease: "easeOut" }}
+              className="w-full max-w-[600px] max-h-[92vh] glass-card border border-[var(--border)] rounded-2xl shadow-2xl relative z-10 flex flex-col bg-[var(--bg-elev)] text-[var(--text)] overflow-hidden"
             >
               {/* ── Fixed Header (Always visible) ─────────────────────────────────── */}
               <div className="flex items-center justify-between px-6 py-4 border-b border-[var(--border)] shrink-0 bg-[var(--bg)]/40">
@@ -342,11 +371,10 @@ export function EntryEditor({
                   <button
                     type="button"
                     onClick={() => setFavorite(!favorite)}
-                    className={`p-2 rounded-xl transition cursor-pointer ${
-                      favorite
-                        ? "text-[var(--warning)] bg-[var(--warning)]/15 border border-[var(--warning)]/30"
-                        : "text-[var(--text-dim)] hover:text-[var(--text)] hover:bg-[var(--bg-hover)]"
-                    }`}
+                    className={`p-2 rounded-xl transition cursor-pointer ${favorite
+                      ? "text-[var(--warning)] bg-[var(--warning)]/15 border border-[var(--warning)]/30"
+                      : "text-[var(--text-dim)] hover:text-[var(--text)] hover:bg-[var(--bg-hover)]"
+                      }`}
                     title={favorite ? "Favorited" : "Add to favorites"}
                   >
                     <Star className={`w-4 h-4 ${favorite ? "fill-current" : ""}`} />
@@ -365,391 +393,416 @@ export function EntryEditor({
               {/* ── Form wrapper with scrollable fields & fixed footer ─────────── */}
               <form onSubmit={handleSubmit} className="flex flex-col flex-1 min-h-0 overflow-hidden">
                 {/* ── Scrollable Body Area ────────────────────────────────────────── */}
-                <div className="flex-1 overflow-y-auto px-6 py-4.5 space-y-4">
-                  {/* Segmented Type Selector */}
-                  <div className="flex p-1 rounded-xl bg-[var(--bg)] border border-[var(--border)] text-xs">
-                    {(
-                      [
-                        { id: "login", label: "Login", icon: KeyRound },
-                        { id: "secure_note", label: "Note", icon: FileText },
-                        { id: "card", label: "Card", icon: CreditCard },
-                        { id: "identity", label: "Identity", icon: User },
-                      ] as const
-                    ).map((t) => {
-                      const Icon = t.icon;
-                      const isActive = entryType === t.id;
-                      return (
-                        <button
-                          key={t.id}
-                          type="button"
-                          onClick={() => setEntryType(t.id)}
-                          className={`flex-1 py-1.5 rounded-lg flex items-center justify-center gap-1.5 font-medium transition cursor-pointer ${
-                            isActive
-                              ? "bg-[var(--bg-elev)] text-[var(--text)] shadow-sm font-semibold border border-[var(--border)]/60"
-                              : "text-[var(--text-dim)] hover:text-[var(--text)]"
-                          }`}
-                        >
-                          <Icon className="w-3.5 h-3.5" />
-                          <span>{t.label}</span>
-                        </button>
-                      );
-                    })}
-                  </div>
+                <div className="flex-1 min-h-0 overflow-y-auto px-6 py-5 space-y-5">
+                  {/* Segmented Type Selector (CSS sliding pill — zero Framer layoutId exit stall) */}
+                  {(() => {
+                    const tabs = [
+                      { id: "login", label: "Login", icon: KeyRound },
+                      { id: "secure_note", label: "Note", icon: FileText },
+                      { id: "card", label: "Card", icon: CreditCard },
+                      { id: "identity", label: "Identity", icon: User },
+                    ] as const;
+                    const activeIdx = Math.max(0, tabs.findIndex((t) => t.id === entryType));
 
-                  {/* ── Quick Company Presets (Login Only) ───────────────────────── */}
-                  {entryType === "login" && (
-                    <div className="rounded-xl p-3 bg-[var(--bg)]/70 border border-[var(--border)] flex flex-col gap-2">
-                      <div className="flex items-center justify-between text-xs">
-                        <div className="flex items-center gap-1.5 font-semibold text-[var(--text)]">
-                          <Sparkles className="w-3.5 h-3.5 text-[var(--accent)]" />
-                          <span>Quick Templates</span>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => setShowAllPresetsModal(true)}
-                          className="text-[11px] text-[var(--accent)] hover:underline font-medium flex items-center gap-1 cursor-pointer"
-                        >
-                          <span>All 31 Templates</span>
-                          <ChevronDown className="w-3 h-3" />
-                        </button>
-                      </div>
-
-                      {/* 6 Clean popular presets in a neat wrapped row */}
-                      <div className="flex items-center gap-1.5 flex-wrap pt-0.5">
-                        {popularPresets.map((preset) => {
-                          const isSelected = selectedPreset?.id === preset.id;
+                    return (
+                      <div className="relative flex p-1 rounded-xl bg-[var(--bg)] border border-[var(--border)] text-xs">
+                        <span
+                          aria-hidden="true"
+                          className="absolute top-1 bottom-1 left-1 rounded-lg bg-[var(--bg-elev)] shadow-sm border border-[var(--border)]/60 transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] pointer-events-none"
+                          style={{
+                            width: "calc((100% - 8px) / 4)",
+                            transform: `translateX(${activeIdx * 100}%)`,
+                          }}
+                        />
+                        {tabs.map((t) => {
+                          const Icon = t.icon;
+                          const isActive = entryType === t.id;
                           return (
                             <button
-                              key={preset.id}
+                              key={t.id}
                               type="button"
-                              onClick={() => applyPreset(preset)}
-                              className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium transition cursor-pointer border ${
-                                isSelected
-                                  ? "bg-[var(--accent)]/20 border-[var(--accent)] text-[var(--text)] shadow-sm"
-                                  : "bg-[var(--bg-elev)] border-[var(--border)] hover:bg-[var(--bg-hover)] text-[var(--text-dim)] hover:text-[var(--text)]"
+                              onClick={() => setEntryType(t.id)}
+                              className={`relative z-10 flex-1 py-2 rounded-lg flex items-center justify-center gap-1.5 font-medium transition-colors cursor-pointer ${
+                                isActive
+                                  ? "text-[var(--text)] font-semibold"
+                                  : "text-[var(--text-dim)] hover:text-[var(--text)]"
                               }`}
                             >
-                              <CompanyLogo presetId={preset.id} size="xs" />
-                              <span>{preset.name}</span>
+                              <Icon className="w-3.5 h-3.5" />
+                              <span>{t.label}</span>
                             </button>
                           );
                         })}
                       </div>
+                    );
+                  })()}
 
-                      {/* Active Preset Notification Banner */}
-                      {selectedPreset && (
-                        <div className="flex items-center justify-between pt-1.5 mt-0.5 border-t border-[var(--border)]/50 text-[11px] text-[var(--success)]">
-                          <span className="flex items-center gap-1.5 truncate">
-                            <Check className="w-3.5 h-3.5 shrink-0" />
-                            <span className="truncate">
-                              Auto-filled URLs & processes for {selectedPreset.name}
-                            </span>
-                          </span>
-                          <button
-                            type="button"
-                            onClick={removePreset}
-                            className="text-[var(--text-dim)] hover:text-[var(--text)] underline text-[10px] shrink-0 ml-2 cursor-pointer"
-                          >
-                            Clear
-                          </button>
-                        </div>
-                      )}
-                    </div>
-                  )}
-
-                  {/* ── TYPE: LOGIN FIELDS ───────────────────────────────────────── */}
-                  {entryType === "login" && (
-                    <>
-                      {/* Title & Username */}
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-                        <div className="flex flex-col gap-1.5">
-                          <label className="text-xs font-semibold text-[var(--text-dim)]">
-                            Title <span className="text-[var(--accent)]">*</span>
-                          </label>
-                          <input
-                            type="text"
-                            required
-                            value={title}
-                            onChange={(e) => setTitle(e.target.value)}
-                            placeholder="e.g. GitHub, Google, Amazon..."
-                            className="px-3.5 py-2 rounded-xl bg-[var(--bg)] border border-[var(--border)] text-sm text-[var(--text)] placeholder-[var(--text-dim)]/50 focus:outline-none focus:border-[var(--accent)] transition"
-                          />
-                        </div>
-
-                        <div className="flex flex-col gap-1.5">
-                          <label className="text-xs font-semibold text-[var(--text-dim)]">
-                            Username / Email
-                          </label>
-                          <input
-                            ref={usernameInputRef}
-                            type="text"
-                            value={username}
-                            onChange={(e) => setUsername(e.target.value)}
-                            placeholder={selectedPreset?.placeholderUsername || "user@example.com"}
-                            className="px-3.5 py-2 rounded-xl bg-[var(--bg)] border border-[var(--border)] text-sm text-[var(--text)] placeholder-[var(--text-dim)]/50 focus:outline-none focus:border-[var(--accent)] transition"
-                          />
-                        </div>
-                      </div>
-
-                      {/* Password with generator button */}
-                      <div className="flex flex-col gap-1.5">
-                        <div className="flex items-center justify-between">
-                          <label className="text-xs font-semibold text-[var(--text-dim)]">
-                            {initialEntry ? "Password (leave blank to keep current)" : "Password"}
-                          </label>
-                          <button
-                            type="button"
-                            onClick={() => setGeneratorOpen(true)}
-                            className="text-xs text-[var(--accent)] hover:underline flex items-center gap-1 font-medium cursor-pointer"
-                          >
-                            <Dna className="w-3.5 h-3.5" />
-                            <span>Generate Password</span>
-                          </button>
-                        </div>
-
-                        <div className="relative">
-                          <input
-                            type={showPassword ? "text" : "password"}
-                            value={password}
-                            onChange={(e) => setPassword(e.target.value)}
-                            placeholder={initialEntry ? "••••••••••••" : "Enter or generate password"}
-                            className="w-full px-3.5 py-2 rounded-xl bg-[var(--bg)] border border-[var(--border)] text-sm font-mono pr-10 text-[var(--text)] placeholder-[var(--text-dim)]/50 focus:outline-none focus:border-[var(--accent)]"
-                          />
-                          <button
-                            type="button"
-                            onClick={() => setShowPassword(!showPassword)}
-                            className="absolute right-3 top-1/2 -translate-y-1/2 text-[var(--text-dim)] hover:text-[var(--text)] transition cursor-pointer"
-                            aria-label={showPassword ? "Hide password" : "Show password"}
-                          >
-                            {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                          </button>
-                        </div>
-                      </div>
-
-                      {/* Website URLs */}
-                      <div className="flex flex-col gap-1.5">
-                        <label className="text-xs font-semibold text-[var(--text-dim)] flex items-center gap-1.5">
-                          <Globe className="w-3.5 h-3.5" />
-                          <span>Website URL (for browser autofill matching)</span>
-                        </label>
-                        <div className="flex gap-2">
-                          <input
-                            type="text"
-                            value={urlInput}
-                            onChange={(e) => setUrlInput(e.target.value)}
-                            onKeyDown={(e) => e.key === "Enter" && (e.preventDefault(), handleAddUrl())}
-                            placeholder="e.g. https://github.com/login"
-                            className="flex-1 px-3.5 py-2 rounded-xl bg-[var(--bg)] border border-[var(--border)] text-xs text-[var(--text)] placeholder-[var(--text-dim)]/50 focus:outline-none focus:border-[var(--accent)]"
-                          />
-                          <button
-                            type="button"
-                            onClick={handleAddUrl}
-                            className="px-3 py-2 rounded-xl text-xs bg-[var(--bg)] border border-[var(--border)] hover:bg-[var(--bg-hover)] text-[var(--text)] transition cursor-pointer"
-                            title="Add URL pattern"
-                          >
-                            <Plus className="w-4 h-4" />
-                          </button>
-                        </div>
-                        {urls.length > 0 && (
-                          <div className="flex flex-wrap gap-1.5 mt-1">
-                            {urls.map((u, i) => (
-                              <span
-                                key={i}
-                                className="px-2.5 py-1 rounded-lg bg-[var(--bg)] border border-[var(--border)] text-xs flex items-center gap-1.5 text-[var(--text)]"
-                              >
-                                <span className="truncate max-w-[320px]">{u}</span>
+                  {/* ── Animated Tab Content Wrapper (smooth CSS height resize) ─── */}
+                  <div
+                    style={{
+                      height: tabContentHeight !== undefined ? `${tabContentHeight}px` : "auto",
+                      transition: "height 240ms cubic-bezier(0.22, 1, 0.36, 1)",
+                    }}
+                    className="overflow-hidden"
+                  >
+                    <div ref={tabContentRef}>
+                      <div key={entryType} className="space-y-5 animate-fade-in">
+                          {/* ── Quick Company Presets (Login Only) ───────────────────────── */}
+                          {entryType === "login" && (
+                            <div className="rounded-xl p-3.5 bg-[var(--bg)]/70 border border-[var(--border)] flex flex-col gap-2.5">
+                              <div className="flex items-center justify-between text-xs">
+                                <div className="flex items-center gap-1.5 font-semibold text-[var(--text)]">
+                                  <Sparkles className="w-3.5 h-3.5 text-[var(--accent)]" />
+                                  <span>Quick Templates</span>
+                                </div>
                                 <button
                                   type="button"
-                                  onClick={() => setUrls(urls.filter((_, idx) => idx !== i))}
-                                  className="text-[var(--text-dim)] hover:text-[var(--text)] cursor-pointer ml-1"
+                                  onClick={() => setShowAllPresetsModal(true)}
+                                  className="text-[11px] text-[var(--accent)] hover:underline font-medium flex items-center gap-1 cursor-pointer"
                                 >
-                                  ×
+                                  <span>All 31 Templates</span>
+                                  <ChevronDown className="w-3 h-3" />
                                 </button>
-                              </span>
-                            ))}
-                          </div>
-                        )}
-                      </div>
-                    </>
-                  )}
+                              </div>
 
-                  {/* ── TYPE: SECURE NOTE FIELDS ─────────────────────────────────── */}
-                  {entryType === "secure_note" && (
-                    <div className="space-y-3.5">
-                      <div className="flex flex-col gap-1.5">
-                        <label className="text-xs font-semibold text-[var(--text-dim)]">
-                          Note Title <span className="text-[var(--accent)]">*</span>
-                        </label>
-                        <input
-                          type="text"
-                          required
-                          value={title}
-                          onChange={(e) => setTitle(e.target.value)}
-                          placeholder="e.g. WiFi Password, Server SSH Key, Recovery Phrases..."
-                          className="px-3.5 py-2 rounded-xl bg-[var(--bg)] border border-[var(--border)] text-sm text-[var(--text)] placeholder-[var(--text-dim)]/50 focus:outline-none focus:border-[var(--accent)]"
-                        />
-                      </div>
+                              {/* 6 Clean popular presets in a balanced 2x3 grid */}
+                              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 pt-0.5">
+                                {popularPresets.map((preset) => {
+                                  const isSelected = selectedPreset?.id === preset.id;
+                                  return (
+                                    <button
+                                      key={preset.id}
+                                      type="button"
+                                      onClick={() => applyPreset(preset)}
+                                      className={`flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition cursor-pointer border min-w-0 ${isSelected
+                                        ? "bg-[var(--accent)]/20 border-[var(--accent)] text-[var(--text)] shadow-sm"
+                                        : "bg-[var(--bg-elev)] border-[var(--border)] hover:bg-[var(--bg-hover)] text-[var(--text-dim)] hover:text-[var(--text)]"
+                                        }`}
+                                    >
+                                      <CompanyLogo presetId={preset.id} size="xs" />
+                                      <span className="truncate">{preset.name}</span>
+                                    </button>
+                                  );
+                                })}
+                              </div>
 
-                      <div className="flex flex-col gap-1.5">
-                        <label className="text-xs font-semibold text-[var(--text-dim)] flex items-center gap-1.5">
-                          <FileText className="w-3.5 h-3.5" />
-                          <span>Encrypted Note Content</span>
-                        </label>
-                        <textarea
-                          rows={6}
-                          value={notes}
-                          onChange={(e) => setNotes(e.target.value)}
-                          placeholder="Type or paste your sensitive secure notes here..."
-                          className="px-3.5 py-2.5 rounded-xl bg-[var(--bg)] border border-[var(--border)] text-xs font-mono text-[var(--text)] placeholder-[var(--text-dim)]/50 focus:outline-none focus:border-[var(--accent)] resize-none"
-                        />
+                              {/* Active Preset Notification Banner */}
+                              {selectedPreset && (
+                                <div className="flex items-center justify-between pt-1.5 mt-0.5 border-t border-[var(--border)]/50 text-[11px] text-[var(--success)]">
+                                  <span className="flex items-center gap-1.5 truncate">
+                                    <Check className="w-3.5 h-3.5 shrink-0" />
+                                    <span className="truncate">
+                                      Auto-filled URLs & processes for {selectedPreset.name}
+                                    </span>
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={removePreset}
+                                    className="text-[var(--text-dim)] hover:text-[var(--text)] underline text-[10px] shrink-0 ml-2 cursor-pointer"
+                                  >
+                                    Clear
+                                  </button>
+                                </div>
+                              )}
+                            </div>
+                          )}
+
+                          {/* ── TYPE: LOGIN FIELDS ───────────────────────────────────────── */}
+                          {entryType === "login" && (
+                            <>
+                              {/* Title & Username */}
+                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                                <div className="flex flex-col gap-2">
+                                  <label className="text-xs font-semibold text-[var(--text-dim)]">
+                                    Title <span className="text-[var(--accent)]">*</span>
+                                  </label>
+                                  <input
+                                    type="text"
+                                    required
+                                    value={title}
+                                    onChange={(e) => setTitle(e.target.value)}
+                                    placeholder="e.g. GitHub, Google, Amazon..."
+                                    className="px-3.5 py-2.5 rounded-xl bg-[var(--bg)] border border-[var(--border)] text-sm text-[var(--text)] placeholder-[var(--text-dim)]/50 focus:outline-none focus:border-[var(--accent)] transition"
+                                  />
+                                </div>
+
+                                <div className="flex flex-col gap-2">
+                                  <label className="text-xs font-semibold text-[var(--text-dim)]">
+                                    Username / Email
+                                  </label>
+                                  <input
+                                    ref={usernameInputRef}
+                                    type="text"
+                                    value={username}
+                                    onChange={(e) => setUsername(e.target.value)}
+                                    placeholder={selectedPreset?.placeholderUsername || "user@example.com"}
+                                    className="px-3.5 py-2.5 rounded-xl bg-[var(--bg)] border border-[var(--border)] text-sm text-[var(--text)] placeholder-[var(--text-dim)]/50 focus:outline-none focus:border-[var(--accent)] transition"
+                                  />
+                                </div>
+                              </div>
+
+                              {/* Password with generator button */}
+                              <div className="flex flex-col gap-2">
+                                <div className="flex items-center justify-between gap-2">
+                                  <label className="text-xs font-semibold text-[var(--text-dim)]">
+                                    {initialEntry ? "Password (leave blank to keep current)" : "Password"}
+                                  </label>
+                                  <button
+                                    type="button"
+                                    onClick={() => setGeneratorOpen(true)}
+                                    className="text-xs text-[var(--accent)] hover:underline flex items-center gap-1 font-medium cursor-pointer shrink-0"
+                                  >
+                                    <Dna className="w-3.5 h-3.5" />
+                                    <span>Generate Password</span>
+                                  </button>
+                                </div>
+
+                                <div className="relative">
+                                  <input
+                                    type={showPassword ? "text" : "password"}
+                                    value={password}
+                                    onChange={(e) => setPassword(e.target.value)}
+                                    placeholder={initialEntry ? "••••••••••••" : "Enter or generate password"}
+                                    className="w-full px-3.5 py-2.5 rounded-xl bg-[var(--bg)] border border-[var(--border)] text-sm font-mono pr-10 text-[var(--text)] placeholder-[var(--text-dim)]/50 focus:outline-none focus:border-[var(--accent)]"
+                                  />
+                                  <button
+                                    type="button"
+                                    onClick={() => setShowPassword(!showPassword)}
+                                    className="absolute right-3 top-1/2 -translate-y-1/2 text-[var(--text-dim)] hover:text-[var(--text)] transition cursor-pointer"
+                                    aria-label={showPassword ? "Hide password" : "Show password"}
+                                  >
+                                    {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                                  </button>
+                                </div>
+                              </div>
+
+                              {/* Website URLs */}
+                              <div className="flex flex-col gap-2">
+                                <label className="text-xs font-semibold text-[var(--text-dim)] flex items-center gap-1.5">
+                                  <Globe className="w-3.5 h-3.5" />
+                                  <span>Website URL (for browser autofill matching)</span>
+                                </label>
+                                <div className="flex gap-2">
+                                  <input
+                                    type="text"
+                                    value={urlInput}
+                                    onChange={(e) => setUrlInput(e.target.value)}
+                                    onKeyDown={(e) => e.key === "Enter" && (e.preventDefault(), handleAddUrl())}
+                                    placeholder="e.g. https://github.com/login"
+                                    className="flex-1 px-3.5 py-2.5 rounded-xl bg-[var(--bg)] border border-[var(--border)] text-xs text-[var(--text)] placeholder-[var(--text-dim)]/50 focus:outline-none focus:border-[var(--accent)]"
+                                  />
+                                  <button
+                                    type="button"
+                                    onClick={handleAddUrl}
+                                    className="px-3.5 py-2.5 rounded-xl text-xs bg-[var(--bg)] border border-[var(--border)] hover:bg-[var(--bg-hover)] text-[var(--text)] transition cursor-pointer shrink-0"
+                                    title="Add URL pattern"
+                                  >
+                                    <Plus className="w-4 h-4" />
+                                  </button>
+                                </div>
+                                {urls.length > 0 && (
+                                  <div className="flex flex-wrap gap-1.5 mt-1">
+                                    {urls.map((u, i) => (
+                                      <span
+                                        key={i}
+                                        className="px-2.5 py-1 rounded-lg bg-[var(--bg)] border border-[var(--border)] text-xs flex items-center gap-1.5 text-[var(--text)]"
+                                      >
+                                        <span className="truncate max-w-[320px]">{u}</span>
+                                        <button
+                                          type="button"
+                                          onClick={() => setUrls(urls.filter((_, idx) => idx !== i))}
+                                          className="text-[var(--text-dim)] hover:text-[var(--text)] cursor-pointer ml-1"
+                                        >
+                                          ×
+                                        </button>
+                                      </span>
+                                    ))}
+                                  </div>
+                                )}
+                              </div>
+                            </>
+                          )}
+
+                          {/* ── TYPE: SECURE NOTE FIELDS ─────────────────────────────────── */}
+                          {entryType === "secure_note" && (
+                            <div className="space-y-3.5">
+                              <div className="flex flex-col gap-1.5">
+                                <label className="text-xs font-semibold text-[var(--text-dim)]">
+                                  Note Title <span className="text-[var(--accent)]">*</span>
+                                </label>
+                                <input
+                                  type="text"
+                                  required
+                                  value={title}
+                                  onChange={(e) => setTitle(e.target.value)}
+                                  placeholder="e.g. WiFi Password, Server SSH Key, Recovery Phrases..."
+                                  className="px-3.5 py-2 rounded-xl bg-[var(--bg)] border border-[var(--border)] text-sm text-[var(--text)] placeholder-[var(--text-dim)]/50 focus:outline-none focus:border-[var(--accent)]"
+                                />
+                              </div>
+
+                              <div className="flex flex-col gap-1.5">
+                                <label className="text-xs font-semibold text-[var(--text-dim)] flex items-center gap-1.5">
+                                  <FileText className="w-3.5 h-3.5" />
+                                  <span>Encrypted Note Content</span>
+                                </label>
+                                <textarea
+                                  rows={6}
+                                  value={notes}
+                                  onChange={(e) => setNotes(e.target.value)}
+                                  placeholder="Type or paste your sensitive secure notes here..."
+                                  className="px-3.5 py-2.5 rounded-xl bg-[var(--bg)] border border-[var(--border)] text-xs font-mono text-[var(--text)] placeholder-[var(--text-dim)]/50 focus:outline-none focus:border-[var(--accent)] resize-none"
+                                />
+                              </div>
+                            </div>
+                          )}
+
+                          {/* ── TYPE: CARD FIELDS ────────────────────────────────────────── */}
+                          {entryType === "card" && (
+                            <div className="space-y-3.5">
+                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                                <div className="flex flex-col gap-1.5">
+                                  <label className="text-xs font-semibold text-[var(--text-dim)]">
+                                    Card Name <span className="text-[var(--accent)]">*</span>
+                                  </label>
+                                  <input
+                                    type="text"
+                                    required
+                                    value={title}
+                                    onChange={(e) => setTitle(e.target.value)}
+                                    placeholder="e.g. Personal Chase Sapphire"
+                                    className="px-3.5 py-2 rounded-xl bg-[var(--bg)] border border-[var(--border)] text-sm text-[var(--text)] placeholder-[var(--text-dim)]/50 focus:outline-none focus:border-[var(--accent)]"
+                                  />
+                                </div>
+
+                                <div className="flex flex-col gap-1.5">
+                                  <label className="text-xs font-semibold text-[var(--text-dim)]">
+                                    Cardholder Name
+                                  </label>
+                                  <input
+                                    type="text"
+                                    value={cardholder}
+                                    onChange={(e) => setCardholder(e.target.value)}
+                                    placeholder="Name on card"
+                                    className="px-3.5 py-2 rounded-xl bg-[var(--bg)] border border-[var(--border)] text-sm text-[var(--text)] placeholder-[var(--text-dim)]/50 focus:outline-none focus:border-[var(--accent)]"
+                                  />
+                                </div>
+                              </div>
+
+                              <div className="flex flex-col gap-1.5">
+                                <label className="text-xs font-semibold text-[var(--text-dim)] flex items-center gap-1.5">
+                                  <CreditCard className="w-3.5 h-3.5" />
+                                  <span>Card Number</span>
+                                </label>
+                                <input
+                                  type="text"
+                                  value={cardNumber}
+                                  onChange={(e) => setCardNumber(e.target.value)}
+                                  placeholder="•••• •••• •••• ••••"
+                                  className="px-3.5 py-2 rounded-xl bg-[var(--bg)] border border-[var(--border)] text-sm font-mono text-[var(--text)] placeholder-[var(--text-dim)]/50 focus:outline-none focus:border-[var(--accent)]"
+                                />
+                              </div>
+
+                              <div className="grid grid-cols-2 gap-3.5">
+                                <div className="flex flex-col gap-1.5">
+                                  <label className="text-xs font-semibold text-[var(--text-dim)]">
+                                    Expiration (MM/YY)
+                                  </label>
+                                  <input
+                                    type="text"
+                                    value={cardExp}
+                                    onChange={(e) => setCardExp(e.target.value)}
+                                    placeholder="12/28"
+                                    className="px-3.5 py-2 rounded-xl bg-[var(--bg)] border border-[var(--border)] text-sm text-[var(--text)] placeholder-[var(--text-dim)]/50 focus:outline-none focus:border-[var(--accent)]"
+                                  />
+                                </div>
+
+                                <div className="flex flex-col gap-1.5">
+                                  <label className="text-xs font-semibold text-[var(--text-dim)]">
+                                    Security Code (CVV)
+                                  </label>
+                                  <input
+                                    type="password"
+                                    maxLength={4}
+                                    value={cardCvv}
+                                    onChange={(e) => setCardCvv(e.target.value)}
+                                    placeholder="•••"
+                                    className="px-3.5 py-2 rounded-xl bg-[var(--bg)] border border-[var(--border)] text-sm font-mono text-[var(--text)] placeholder-[var(--text-dim)]/50 focus:outline-none focus:border-[var(--accent)]"
+                                  />
+                                </div>
+                              </div>
+                            </div>
+                          )}
+
+                          {/* ── TYPE: IDENTITY FIELDS ────────────────────────────────────── */}
+                          {entryType === "identity" && (
+                            <div className="space-y-3.5">
+                              <div className="flex flex-col gap-1.5">
+                                <label className="text-xs font-semibold text-[var(--text-dim)]">
+                                  Profile / Identity Name <span className="text-[var(--accent)]">*</span>
+                                </label>
+                                <input
+                                  type="text"
+                                  required
+                                  value={title}
+                                  onChange={(e) => setTitle(e.target.value)}
+                                  placeholder="e.g. Primary Personal Identity"
+                                  className="px-3.5 py-2 rounded-xl bg-[var(--bg)] border border-[var(--border)] text-sm text-[var(--text)] placeholder-[var(--text-dim)]/50 focus:outline-none focus:border-[var(--accent)]"
+                                />
+                              </div>
+
+                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                                <div className="flex flex-col gap-1.5">
+                                  <label className="text-xs font-semibold text-[var(--text-dim)]">
+                                    Email
+                                  </label>
+                                  <input
+                                    type="email"
+                                    value={identityEmail}
+                                    onChange={(e) => setIdentityEmail(e.target.value)}
+                                    placeholder="user@example.com"
+                                    className="px-3.5 py-2 rounded-xl bg-[var(--bg)] border border-[var(--border)] text-sm text-[var(--text)] placeholder-[var(--text-dim)]/50 focus:outline-none focus:border-[var(--accent)]"
+                                  />
+                                </div>
+
+                                <div className="flex flex-col gap-1.5">
+                                  <label className="text-xs font-semibold text-[var(--text-dim)]">
+                                    Phone Number
+                                  </label>
+                                  <input
+                                    type="text"
+                                    value={identityPhone}
+                                    onChange={(e) => setIdentityPhone(e.target.value)}
+                                    placeholder="+1 (555) 000-0000"
+                                    className="px-3.5 py-2 rounded-xl bg-[var(--bg)] border border-[var(--border)] text-sm text-[var(--text)] placeholder-[var(--text-dim)]/50 focus:outline-none focus:border-[var(--accent)]"
+                                  />
+                                </div>
+                              </div>
+
+                              <div className="flex flex-col gap-1.5">
+                                <label className="text-xs font-semibold text-[var(--text-dim)]">
+                                  Address
+                                </label>
+                                <input
+                                  type="text"
+                                  value={identityAddress}
+                                  onChange={(e) => setIdentityAddress(e.target.value)}
+                                  placeholder="Street, City, State, ZIP"
+                                  className="px-3.5 py-2 rounded-xl bg-[var(--bg)] border border-[var(--border)] text-sm text-[var(--text)] placeholder-[var(--text-dim)]/50 focus:outline-none focus:border-[var(--accent)]"
+                                />
+                              </div>
+                            </div>
+                          )}
                       </div>
                     </div>
-                  )}
-
-                  {/* ── TYPE: CARD FIELDS ────────────────────────────────────────── */}
-                  {entryType === "card" && (
-                    <div className="space-y-3.5">
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-                        <div className="flex flex-col gap-1.5">
-                          <label className="text-xs font-semibold text-[var(--text-dim)]">
-                            Card Name <span className="text-[var(--accent)]">*</span>
-                          </label>
-                          <input
-                            type="text"
-                            required
-                            value={title}
-                            onChange={(e) => setTitle(e.target.value)}
-                            placeholder="e.g. Personal Chase Sapphire"
-                            className="px-3.5 py-2 rounded-xl bg-[var(--bg)] border border-[var(--border)] text-sm text-[var(--text)] placeholder-[var(--text-dim)]/50 focus:outline-none focus:border-[var(--accent)]"
-                          />
-                        </div>
-
-                        <div className="flex flex-col gap-1.5">
-                          <label className="text-xs font-semibold text-[var(--text-dim)]">
-                            Cardholder Name
-                          </label>
-                          <input
-                            type="text"
-                            value={cardholder}
-                            onChange={(e) => setCardholder(e.target.value)}
-                            placeholder="Name on card"
-                            className="px-3.5 py-2 rounded-xl bg-[var(--bg)] border border-[var(--border)] text-sm text-[var(--text)] placeholder-[var(--text-dim)]/50 focus:outline-none focus:border-[var(--accent)]"
-                          />
-                        </div>
-                      </div>
-
-                      <div className="flex flex-col gap-1.5">
-                        <label className="text-xs font-semibold text-[var(--text-dim)] flex items-center gap-1.5">
-                          <CreditCard className="w-3.5 h-3.5" />
-                          <span>Card Number</span>
-                        </label>
-                        <input
-                          type="text"
-                          value={cardNumber}
-                          onChange={(e) => setCardNumber(e.target.value)}
-                          placeholder="•••• •••• •••• ••••"
-                          className="px-3.5 py-2 rounded-xl bg-[var(--bg)] border border-[var(--border)] text-sm font-mono text-[var(--text)] placeholder-[var(--text-dim)]/50 focus:outline-none focus:border-[var(--accent)]"
-                        />
-                      </div>
-
-                      <div className="grid grid-cols-2 gap-3.5">
-                        <div className="flex flex-col gap-1.5">
-                          <label className="text-xs font-semibold text-[var(--text-dim)]">
-                            Expiration (MM/YY)
-                          </label>
-                          <input
-                            type="text"
-                            value={cardExp}
-                            onChange={(e) => setCardExp(e.target.value)}
-                            placeholder="12/28"
-                            className="px-3.5 py-2 rounded-xl bg-[var(--bg)] border border-[var(--border)] text-sm text-[var(--text)] placeholder-[var(--text-dim)]/50 focus:outline-none focus:border-[var(--accent)]"
-                          />
-                        </div>
-
-                        <div className="flex flex-col gap-1.5">
-                          <label className="text-xs font-semibold text-[var(--text-dim)]">
-                            Security Code (CVV)
-                          </label>
-                          <input
-                            type="password"
-                            maxLength={4}
-                            value={cardCvv}
-                            onChange={(e) => setCardCvv(e.target.value)}
-                            placeholder="•••"
-                            className="px-3.5 py-2 rounded-xl bg-[var(--bg)] border border-[var(--border)] text-sm font-mono text-[var(--text)] placeholder-[var(--text-dim)]/50 focus:outline-none focus:border-[var(--accent)]"
-                          />
-                        </div>
-                      </div>
-                    </div>
-                  )}
-
-                  {/* ── TYPE: IDENTITY FIELDS ────────────────────────────────────── */}
-                  {entryType === "identity" && (
-                    <div className="space-y-3.5">
-                      <div className="flex flex-col gap-1.5">
-                        <label className="text-xs font-semibold text-[var(--text-dim)]">
-                          Profile / Identity Name <span className="text-[var(--accent)]">*</span>
-                        </label>
-                        <input
-                          type="text"
-                          required
-                          value={title}
-                          onChange={(e) => setTitle(e.target.value)}
-                          placeholder="e.g. Primary Personal Identity"
-                          className="px-3.5 py-2 rounded-xl bg-[var(--bg)] border border-[var(--border)] text-sm text-[var(--text)] placeholder-[var(--text-dim)]/50 focus:outline-none focus:border-[var(--accent)]"
-                        />
-                      </div>
-
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-                        <div className="flex flex-col gap-1.5">
-                          <label className="text-xs font-semibold text-[var(--text-dim)]">
-                            Email
-                          </label>
-                          <input
-                            type="email"
-                            value={identityEmail}
-                            onChange={(e) => setIdentityEmail(e.target.value)}
-                            placeholder="user@example.com"
-                            className="px-3.5 py-2 rounded-xl bg-[var(--bg)] border border-[var(--border)] text-sm text-[var(--text)] placeholder-[var(--text-dim)]/50 focus:outline-none focus:border-[var(--accent)]"
-                          />
-                        </div>
-
-                        <div className="flex flex-col gap-1.5">
-                          <label className="text-xs font-semibold text-[var(--text-dim)]">
-                            Phone Number
-                          </label>
-                          <input
-                            type="text"
-                            value={identityPhone}
-                            onChange={(e) => setIdentityPhone(e.target.value)}
-                            placeholder="+1 (555) 000-0000"
-                            className="px-3.5 py-2 rounded-xl bg-[var(--bg)] border border-[var(--border)] text-sm text-[var(--text)] placeholder-[var(--text-dim)]/50 focus:outline-none focus:border-[var(--accent)]"
-                          />
-                        </div>
-                      </div>
-
-                      <div className="flex flex-col gap-1.5">
-                        <label className="text-xs font-semibold text-[var(--text-dim)]">
-                          Address
-                        </label>
-                        <input
-                          type="text"
-                          value={identityAddress}
-                          onChange={(e) => setIdentityAddress(e.target.value)}
-                          placeholder="Street, City, State, ZIP"
-                          className="px-3.5 py-2 rounded-xl bg-[var(--bg)] border border-[var(--border)] text-sm text-[var(--text)] placeholder-[var(--text-dim)]/50 focus:outline-none focus:border-[var(--accent)]"
-                        />
-                      </div>
-                    </div>
-                  )}
+                  </div>
 
                   {/* ── Collapsible "Additional Details" Section ─────────────────── */}
                   {/* Keeps the modal compact and clean, but allows notes, tags, and apps easily */}
-                  <div className="pt-1">
+                  <div className="pt-1 pb-1">
                     <button
                       type="button"
                       onClick={() => setShowMoreDetails(!showMoreDetails)}
-                      className="w-full flex items-center justify-between px-3.5 py-2 rounded-xl bg-[var(--bg)]/50 border border-[var(--border)]/70 hover:bg-[var(--bg)] transition text-xs font-medium text-[var(--text-dim)] hover:text-[var(--text)] cursor-pointer"
+                      className="w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl bg-[var(--bg)]/50 border border-[var(--border)]/70 hover:bg-[var(--bg)] transition text-xs font-medium text-[var(--text-dim)] hover:text-[var(--text)] cursor-pointer"
                     >
                       <span className="flex items-center gap-2">
                         <Sparkles className="w-3.5 h-3.5 text-[var(--accent)]" />
@@ -886,7 +939,7 @@ export function EntryEditor({
                 </div>
 
                 {/* ── Fixed Footer (ALWAYS visible, pinned outside scroll area) ──── */}
-                <div className="flex items-center justify-between px-6 py-3.5 border-t border-[var(--border)] bg-[var(--bg)]/60 backdrop-blur-md shrink-0">
+                <div className="flex items-center justify-between px-6 py-4 border-t border-[var(--border)] bg-[var(--bg)]/60 backdrop-blur-md shrink-0">
                   <div className="text-[11px] text-[var(--text-dim)] flex items-center gap-1.5 select-none">
                     <Shield className="w-3.5 h-3.5 text-[var(--success)]" />
                     <span>Zero-knowledge encrypted</span>
@@ -912,7 +965,7 @@ export function EntryEditor({
                 </div>
               </form>
             </motion.div>
-          </div>
+          </motion.div>
         )}
       </AnimatePresence>
 

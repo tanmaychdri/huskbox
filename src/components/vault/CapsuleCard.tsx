@@ -31,7 +31,20 @@ interface CapsuleCardProps {
   onDelete: () => void;
   /** Index in the grid (for a11y / keyboard nav) */
   index: number;
+  /** Current number of grid columns (prevents span-2 overflow on 1-col viewports) */
+  columns?: number;
   onKeyDown?: (e: React.KeyboardEvent, index: number) => void;
+}
+
+// Compute how many 140px grid rows an expanded card should span so neighboring
+// collapsed cards densely pack alongside it with zero dead vertical space.
+function getExpandedRowSpan(entry: EntryListItem): number {
+  const chipSections =
+    (entry.url_patterns.length > 0 ? 1 : 0) +
+    (entry.app_patterns.length > 0 ? 1 : 0) +
+    (entry.tags.length > 0 ? 1 : 0);
+
+  return chipSections >= 1 ? 3 : 2;
 }
 
 // ── Component ─────────────────────────────────────────────────────────────────
@@ -45,6 +58,7 @@ function CapsuleCardInner({
   onEdit,
   onDelete,
   index,
+  columns = 2,
   onKeyDown,
 }: CapsuleCardProps) {
   // ── Security-critical local state: passwords NEVER in global store ─────────
@@ -135,6 +149,9 @@ function CapsuleCardInner({
 
   // ── Render ────────────────────────────────────────────────────────────────
 
+  const colSpan = isExpanded ? (columns >= 2 ? 2 : 1) : 1;
+  const rowSpan = isExpanded ? getExpandedRowSpan(entry) : 1;
+
   return (
     <motion.div
       ref={cardRef}
@@ -142,7 +159,9 @@ function CapsuleCardInner({
       layout
       transition={springConfig}
       style={{
-        gridColumn: isExpanded ? 'span 2' : 'span 1',
+        gridColumn: `span ${colSpan}`,
+        gridRow: `span ${rowSpan}`,
+        height: '100%',
         zIndex: isExpanded ? 10 : 1,
         willChange: 'transform',
         transform: 'translateZ(0)',

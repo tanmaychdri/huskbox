@@ -548,7 +548,7 @@ html, body {
 .capsule-grid {
   min-height: 100%;
   align-content: start;
-  grid-auto-rows: min-content;
+  grid-auto-rows: 140px;
 }
 
 .capsule-grid__empty {
@@ -694,12 +694,12 @@ html, body {
 
 /* Expanded Capsule */
 .expanded-capsule {
-  min-height: 320px;
-  max-height: 80vh;
-  padding: 24px;
+  height: 100%;
+  min-height: 0;
+  padding: 20px;
   display: flex;
   flex-direction: column;
-  gap: 20px;
+  gap: 14px;
   overflow-y: auto;
 }
 

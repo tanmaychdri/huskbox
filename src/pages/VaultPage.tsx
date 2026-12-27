@@ -655,8 +655,6 @@ export function VaultPage() {
             sortBy={gridSort}
             onSortChange={setGridSort}
             onNewEntry={handleGridNewEntry}
-            onImportCsv={() => setImportModalOpen(true)}
-            onExportCsv={() => setExportModalOpen(true)}
             onLock={handleLock}
             entriesCount={gridEntries.length}
           />
