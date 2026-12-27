@@ -175,6 +175,9 @@ export const vaultImportCsv = (csvContent: string, options?: ImportOptions) =>
     options: options ?? null,
   });
 
+export const vaultPurgeEntries = (loginsOnly: boolean) =>
+  invoke<number>("vault_purge_entries", { loginsOnly });
+
 // ── Generator ──────────────────────────────────────────────────────────────────
 
 export const generatorGenerate = (opts: GeneratorOptions) =>

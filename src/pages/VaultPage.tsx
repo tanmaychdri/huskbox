@@ -10,12 +10,12 @@ import {
   Star, Key, FileText, CreditCard, User, Search, Plus,
   Activity, Dna, Settings, Lock, Eye, EyeOff, Copy, Check,
   Trash2, Edit3, Globe, AppWindow, Clock, Tag,
-  AlertTriangle, ShieldCheck, Sun, Moon, ScanFace, RefreshCw, Upload
+  AlertTriangle, ShieldCheck, Sun, Moon, ScanFace, RefreshCw, Download
 } from "lucide-react";
 import {
   entriesList, entryGetFull, entryReveal, entrySave, entryDelete,
   vaultLock, settingsGet, settingsSet, vaultSetPin, vaultHasPin,
-  vaultHasFaceId, vaultRemoveFaceId, generatorGenerate,
+  vaultHasFaceId, vaultRemoveFaceId, vaultPurgeEntries, generatorGenerate,
   type EntryListItem, type Entry, type EntryDraft, type AppSettings,
   type GeneratorOptions
 } from "@/lib/tauri";
@@ -67,6 +67,10 @@ export function VaultPage() {
   const [editingEntry, setEditingEntry] = useState<Entry | null>(null);
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   const [importModalOpen, setImportModalOpen] = useState(false);
+  const [purgeModalOpen, setPurgeModalOpen] = useState(false);
+  const [purgeAllTypes, setPurgeAllTypes] = useState(false);
+  const [purgeConfirmText, setPurgeConfirmText] = useState("");
+  const [purging, setPurging] = useState(false);
   const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(null);
 
   // Settings
@@ -454,6 +458,33 @@ export function VaultPage() {
       showToast({ type: "info", title: "Item removed from vault" });
     } catch (e) {
       showToast({ type: "error", title: "Failed to delete item" });
+    }
+  };
+
+  // Purge all passwords (or all vault entries) handler
+  const handlePurge = async () => {
+    setPurging(true);
+    try {
+      const loginsOnly = !purgeAllTypes;
+      const deletedCount = await vaultPurgeEntries(loginsOnly);
+      setPurgeModalOpen(false);
+      setPurgeAllTypes(false);
+      setPurgeConfirmText("");
+      setSelectedId(null);
+      setExpandedCapsuleId(null);
+      setRevealedPassword(null);
+      await fetchEntries();
+      showToast({
+        type: "info",
+        title: `Purged ${deletedCount} ${loginsOnly ? (deletedCount === 1 ? "password" : "passwords") : (deletedCount === 1 ? "item" : "items")} from vault`,
+      });
+    } catch (err: unknown) {
+      showToast({
+        type: "error",
+        title: typeof err === "string" ? err : "Failed to purge vault items",
+      });
+    } finally {
+      setPurging(false);
     }
   };
 
@@ -1092,8 +1123,31 @@ export function VaultPage() {
                   onClick={() => setImportModalOpen(true)}
                   className="hb-btn hb-btn-secondary px-3.5 py-2 text-xs font-medium flex items-center gap-1.5 shrink-0 cursor-pointer"
                 >
-                  <Upload className="w-3.5 h-3.5" />
+                  <Download className="w-3.5 h-3.5" />
                   <span>Import CSV</span>
+                </button>
+              </div>
+
+              <div className="flex items-center justify-between gap-4 pt-3 border-t border-[var(--border)]/50">
+                <div>
+                  <div className="text-xs font-medium">Purge All Passwords</div>
+                  <div className="text-[11px] text-[var(--text-dim)] mt-0.5 leading-relaxed">
+                    Permanently delete all saved logins ({counts.login}) from your vault while
+                    keeping your master password, PIN, Face ID, and settings.
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  disabled={entries.length === 0}
+                  onClick={() => {
+                    setPurgeAllTypes(false);
+                    setPurgeConfirmText("");
+                    setPurgeModalOpen(true);
+                  }}
+                  className="hb-btn hb-btn-danger px-3.5 py-2 text-xs font-medium flex items-center gap-1.5 shrink-0 cursor-pointer disabled:opacity-40"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>Purge All</span>
                 </button>
               </div>
             </div>
@@ -1514,6 +1568,109 @@ export function VaultPage() {
           });
         }}
       />
+
+      {/* Purge All Passwords Confirmation Dialog */}
+      <AnimatePresence>
+        {purgeModalOpen && (() => {
+          const nonLoginCount = entries.length - counts.login;
+          const targetCount = purgeAllTypes ? entries.length : counts.login;
+          const canPurge = purgeConfirmText.trim().toUpperCase() === "DELETE" && targetCount > 0 && !purging;
+
+          return (
+            <div
+              className="fixed inset-0 z-50 flex items-center justify-center p-4"
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="purge-modal-title"
+            >
+              <motion.div
+                className="fixed inset-0 bg-black/60 backdrop-blur-sm"
+                initial={{ opacity: 0 }}
+                animate={{ opacity: 1 }}
+                exit={{ opacity: 0 }}
+                onClick={() => {
+                  if (!purging) setPurgeModalOpen(false);
+                }}
+              />
+              <motion.div
+                initial={{ opacity: 0, scale: 0.95 }}
+                animate={{ opacity: 1, scale: 1 }}
+                exit={{ opacity: 0, scale: 0.95 }}
+                className="w-full max-w-md glass-card rounded-2xl p-6 border border-[var(--border)] shadow-2xl relative z-10 bg-[var(--bg-elev)] text-[var(--text)] flex flex-col gap-4"
+              >
+                <div className="flex items-center gap-3">
+                  <AlertTriangle className="w-6 h-6 shrink-0 text-[var(--danger)]" />
+                  <h3 id="purge-modal-title" className="text-sm font-bold">
+                    Purge All Passwords?
+                  </h3>
+                </div>
+
+                <p className="text-xs text-[var(--text-dim)] leading-relaxed">
+                  This will permanently erase{" "}
+                  <strong className="text-[var(--text)]">{targetCount}</strong>{" "}
+                  {purgeAllTypes
+                    ? targetCount === 1 ? "vault item" : "vault items"
+                    : targetCount === 1 ? "saved login" : "saved logins"}{" "}
+                  and their password history. Your master password, PIN, Face ID, and settings
+                  will remain intact. This action cannot be undone.
+                </p>
+
+                {nonLoginCount > 0 && (
+                  <label className="flex items-center gap-2.5 p-3 rounded-xl bg-[var(--bg)] border border-[var(--border)] text-xs cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={purgeAllTypes}
+                      onChange={(e) => setPurgeAllTypes(e.target.checked)}
+                      className="accent-[var(--accent)] w-4 h-4 cursor-pointer"
+                    />
+                    <span>
+                      Also delete secure notes, cards &amp; identities ({nonLoginCount})
+                    </span>
+                  </label>
+                )}
+
+                <div className="flex flex-col gap-1.5">
+                  <label
+                    htmlFor="purge-confirm-input"
+                    className="text-[11px] text-[var(--text-dim)]"
+                  >
+                    Type <span className="font-mono font-semibold text-[var(--text)]">DELETE</span> to confirm
+                  </label>
+                  <input
+                    id="purge-confirm-input"
+                    type="text"
+                    value={purgeConfirmText}
+                    onChange={(e) => setPurgeConfirmText(e.target.value)}
+                    placeholder="DELETE"
+                    autoComplete="off"
+                    spellCheck={false}
+                    className="px-3 py-2 rounded-xl bg-[var(--bg)] border border-[var(--border)] text-xs text-[var(--text)] font-mono focus:outline-none focus:border-[var(--accent)]"
+                  />
+                </div>
+
+                <div className="flex items-center justify-end gap-2 pt-2">
+                  <button
+                    type="button"
+                    disabled={purging}
+                    onClick={() => setPurgeModalOpen(false)}
+                    className="px-3 py-1.5 rounded-xl text-xs font-medium text-[var(--text-dim)] hover:text-[var(--text)] transition cursor-pointer disabled:opacity-40"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!canPurge}
+                    onClick={() => void handlePurge()}
+                    className="hb-btn hb-btn-danger px-4 py-1.5 text-xs font-medium cursor-pointer disabled:opacity-40"
+                  >
+                    {purging ? "Purging…" : `Purge ${targetCount} ${targetCount === 1 ? "Item" : "Items"}`}
+                  </button>
+                </div>
+              </motion.div>
+            </div>
+          );
+        })()}
+      </AnimatePresence>
 
       {/* Browser CSV Import Modal */}
       <ImportCsvModal

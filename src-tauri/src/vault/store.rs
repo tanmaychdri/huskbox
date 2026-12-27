@@ -409,6 +409,30 @@ impl VaultStore {
         })
     }
 
+    /// Permanently delete all login entries (or all entries if `logins_only` is false).
+    /// Vault encryption keys, PIN, Face ID, and settings remain intact.
+    pub fn entries_purge(&self, logins_only: bool) -> Result<usize, AppError> {
+        self.require_open()?;
+        let mut guard = self
+            .conn
+            .lock()
+            .map_err(|_| AppError::Vault("Vault connection lock poisoned".to_string()))?;
+        let conn = guard.as_mut().ok_or(AppError::VaultLocked)?;
+        let tx = conn.transaction().map_err(AppError::Database)?;
+
+        let deleted = if logins_only {
+            tx.execute("DELETE FROM entries WHERE entry_type = 'login'", [])
+                .map_err(AppError::Database)?
+        } else {
+            tx.execute("DELETE FROM entries", [])
+                .map_err(AppError::Database)?
+        };
+
+        tx.commit().map_err(AppError::Database)?;
+        tracing::info!(deleted, logins_only, "Vault entries purged");
+        Ok(deleted)
+    }
+
     // ── Internal helpers ─────────────────────────────────────────────────
 
     fn require_open(&self) -> Result<(), AppError> {
@@ -505,4 +529,53 @@ fn row_to_list_item(row: &rusqlite::Row<'_>) -> rusqlite::Result<EntryListItem> 
 
 fn hex_encode(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn make_draft(entry_type: EntryType, title: &str) -> EntryDraft {
+        EntryDraft {
+            id: None,
+            entry_type,
+            title: title.to_string(),
+            username: Some("user".to_string()),
+            password: Some("secret".to_string()),
+            url_patterns: Vec::new(),
+            app_patterns: Vec::new(),
+            notes: None,
+            tags: Vec::new(),
+            favorite: false,
+        }
+    }
+
+    #[test]
+    fn test_entries_purge_logins_only_and_all() {
+        let dir = std::env::temp_dir().join(format!("huskbox_purge_test_{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = VaultStore::new(dir.join("vault.db"));
+        store.create(&[0x33u8; 32], "{}").unwrap();
+
+        store.entry_save(&make_draft(EntryType::Login, "GitHub")).unwrap();
+        store.entry_save(&make_draft(EntryType::Login, "Google")).unwrap();
+        store
+            .entry_save(&make_draft(EntryType::SecureNote, "Recovery Note"))
+            .unwrap();
+
+        // Purging logins only keeps the secure note intact
+        let deleted_logins = store.entries_purge(true).unwrap();
+        assert_eq!(deleted_logins, 2);
+        let remaining = store.entries_list(None).unwrap();
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].entry_type, EntryType::SecureNote);
+
+        // Purging all removes the remaining secure note
+        let deleted_all = store.entries_purge(false).unwrap();
+        assert_eq!(deleted_all, 1);
+        assert!(store.entries_list(None).unwrap().is_empty());
+
+        store.lock();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

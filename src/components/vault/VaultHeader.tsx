@@ -1,7 +1,7 @@
 // src/components/vault/VaultHeader.tsx
 // Task 5 — Top bar with search, category filter, sort dropdown, and action buttons
 
-import { Search, Plus, Lock, ChevronDown, Upload } from 'lucide-react';
+import { Search, Plus, Lock, ChevronDown, Download } from 'lucide-react';
 import type { CategoryFilter, SortOption } from './types';
 
 interface VaultHeaderProps {
@@ -113,7 +113,7 @@ export function VaultHeader({
               aria-label="Import passwords from browser CSV"
               title="Import from browser CSV"
             >
-              <Upload size={15} aria-hidden="true" />
+              <Download size={15} aria-hidden="true" />
               <span>Import</span>
             </button>
           )}

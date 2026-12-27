@@ -3,7 +3,7 @@
 
 import { useState, useEffect, useMemo, useRef } from "react";
 import { motion, AnimatePresence } from "framer-motion";
-import { Search, Plus, Lock, Dna, Activity, Settings, ExternalLink, Upload } from "lucide-react";
+import { Search, Plus, Lock, Dna, Activity, Settings, ExternalLink, Download } from "lucide-react";
 import { useVaultStore } from "@/stores/vault";
 import { LetterAvatar } from "./LetterAvatar";
 import type { EntryListItem } from "@/lib/tauri";
@@ -61,7 +61,7 @@ export function CommandPalette({
             id: "import-csv",
             title: "Import Browser CSV",
             subtitle: "Import passwords from Chrome, Edge, Firefox, Safari, or Bitwarden",
-            icon: Upload,
+            icon: Download,
             run: onImportCsv,
           },
         ]

@@ -495,6 +495,15 @@ pub fn vault_import_csv(
     import_csv_into_store(&state.vault, &content, &opts).map_err(|e| e.to_string())
 }
 
+/// Permanently purge all login entries (or all entries if `logins_only` is false).
+#[tauri::command]
+pub fn vault_purge_entries(
+    logins_only: bool,
+    state: State<AppState>,
+) -> Result<usize, String> {
+    state.vault.entries_purge(logins_only).map_err(|e| e.to_string())
+}
+
 // ── Generator command ─────────────────────────────────────────────────────────
 
 #[derive(serde::Deserialize)]

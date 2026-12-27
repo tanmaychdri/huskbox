@@ -8,7 +8,7 @@ import { useState, useRef, useEffect, useCallback } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import {
   X,
-  Upload,
+  Download,
   FileSpreadsheet,
   CheckCircle2,
   AlertTriangle,
@@ -281,7 +281,7 @@ export function ImportCsvModal({
                       </div>
                     ) : (
                       <>
-                        <Upload className="w-9 h-9 text-[var(--accent)] mb-3 opacity-85" />
+                        <Download className="w-9 h-9 text-[var(--accent)] mb-3 opacity-85" />
                         <p className="text-xs font-semibold">
                           Drop your exported .csv file here
                         </p>
@@ -542,7 +542,7 @@ export function ImportCsvModal({
                       </>
                     ) : (
                       <>
-                        <Upload className="w-3.5 h-3.5" />
+                        <Download className="w-3.5 h-3.5" />
                         <span>
                           Import {preview.ready_count}{" "}
                           {preview.ready_count === 1 ? "Login" : "Logins"}

@@ -263,7 +263,7 @@ fn detect_columns(headers: &[String]) -> Result<CsvColumnMap, AppError> {
     })
 }
 
-fn get_cell<'a>(row: &'a [String], idx: Option<usize>) -> Option<&'a str> {
+fn get_cell(row: &[String], idx: Option<usize>) -> Option<&str> {
     idx.and_then(|i| row.get(i)).map(|s| s.trim())
 }
 
@@ -304,6 +304,333 @@ fn extract_host(url: &str) -> String {
         .strip_prefix("www.")
         .unwrap_or(&lower)
         .to_string()
+}
+
+/// Multi-part public suffixes so domains like `amazon.co.in` yield `amazon`, not `co`.
+const MULTI_PART_TLDS: &[&str] = &[
+    "co.uk", "org.uk", "gov.uk", "ac.uk", "me.uk",
+    "co.in", "com.in", "net.in", "org.in", "gov.in", "ac.in", "edu.in", "res.in",
+    "com.au", "net.au", "org.au", "edu.au", "gov.au",
+    "co.nz", "org.nz", "co.jp", "ne.jp", "or.jp",
+    "com.br", "org.br", "com.mx", "com.sg", "com.tr",
+    "co.za", "co.kr", "com.hk", "com.tw", "com.cn",
+    "co.id", "com.pk", "com.bd", "com.ng", "com.eg",
+];
+
+/// Generic subdomains that should be stripped when deriving a service name.
+const GENERIC_SUBDOMAINS: &[&str] = &[
+    "www", "www2", "www3", "m", "mobile", "app", "apps",
+    "login", "signin", "signup", "auth", "account", "accounts", "myaccount",
+    "id", "sso", "oauth", "portal", "web", "secure", "my",
+    "user", "users", "dashboard", "console", "panel", "admin", "api",
+];
+
+/// Check if a raw title value from a browser CSV is actually a URL or bare domain.
+fn looks_like_url_or_domain(s: &str) -> bool {
+    let trimmed = s.trim();
+    if trimmed.is_empty() || trimmed.contains(char::is_whitespace) {
+        return false;
+    }
+
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.contains("://") || lower.starts_with("www.") || lower.starts_with("localhost") {
+        return true;
+    }
+
+    // Strip any path/query/port before checking whether it looks like a hostname.
+    let host_part = lower
+        .split(['/', '?', '#', ':'])
+        .next()
+        .unwrap_or(&lower);
+
+    let mut parts = host_part.split('.').peekable();
+    let count = host_part.split('.').count();
+    if count < 2 {
+        return false;
+    }
+
+    let all_valid_labels = parts.all(|p| {
+        !p.is_empty()
+            && p.chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-')
+    });
+    if !all_valid_labels {
+        return false;
+    }
+
+    let tld = host_part.rsplit('.').next().unwrap_or("");
+    let is_ipv4 = host_part
+        .split('.')
+        .all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()));
+    is_ipv4 || (tld.len() >= 2 && tld.len() <= 24 && tld.chars().all(|c| c.is_ascii_alphabetic()))
+}
+
+/// Convert a full host match or known brand label into its proper display name.
+fn known_brand_for_host(host: &str) -> Option<&'static str> {
+    match host {
+        "mail.google.com" => Some("Gmail"),
+        "drive.google.com" => Some("Google Drive"),
+        "docs.google.com" => Some("Google Docs"),
+        "photos.google.com" => Some("Google Photos"),
+        "play.google.com" => Some("Google Play"),
+        "calendar.google.com" => Some("Google Calendar"),
+        "accounts.google.com" | "myaccount.google.com" => Some("Google"),
+        "outlook.live.com" | "outlook.office.com" | "outlook.office365.com" => Some("Outlook"),
+        "teams.microsoft.com" => Some("Microsoft Teams"),
+        "login.microsoftonline.com" | "account.microsoft.com" | "login.live.com" => {
+            Some("Microsoft")
+        }
+        "aws.amazon.com" | "signin.aws.amazon.com" | "console.aws.amazon.com" => Some("AWS"),
+        "music.apple.com" => Some("Apple Music"),
+        "appleid.apple.com" | "idmsa.apple.com" => Some("Apple ID"),
+        "icloud.com" => Some("iCloud"),
+        "web.whatsapp.com" => Some("WhatsApp"),
+        "web.telegram.org" => Some("Telegram"),
+        "platform.openai.com" => Some("OpenAI"),
+        "chat.openai.com" => Some("ChatGPT"),
+        "mail.proton.me" | "account.proton.me" => Some("Proton"),
+        "id.atlassian.com" => Some("Atlassian"),
+        "primevideo.com" => Some("Prime Video"),
+        _ => None,
+    }
+}
+
+fn known_brand_for_label(label: &str) -> Option<&'static str> {
+    match label {
+        "github" => Some("GitHub"),
+        "gitlab" => Some("GitLab"),
+        "bitbucket" => Some("Bitbucket"),
+        "linkedin" => Some("LinkedIn"),
+        "youtube" => Some("YouTube"),
+        "paypal" => Some("PayPal"),
+        "ebay" => Some("eBay"),
+        "openai" => Some("OpenAI"),
+        "chatgpt" => Some("ChatGPT"),
+        "whatsapp" => Some("WhatsApp"),
+        "tiktok" => Some("TikTok"),
+        "wordpress" => Some("WordPress"),
+        "soundcloud" => Some("SoundCloud"),
+        "stackoverflow" => Some("Stack Overflow"),
+        "codecademy" => Some("Codecademy"),
+        "freecodecamp" => Some("freeCodeCamp"),
+        "digitalocean" => Some("DigitalOcean"),
+        "cloudflare" => Some("Cloudflare"),
+        "huggingface" => Some("Hugging Face"),
+        "onedrive" => Some("OneDrive"),
+        "sharepoint" => Some("SharePoint"),
+        "makemytrip" => Some("MakeMyTrip"),
+        "bookmyshow" => Some("BookMyShow"),
+        "hdfcbank" => Some("HDFC Bank"),
+        "icicibank" => Some("ICICI Bank"),
+        "onlinesbi" | "sbi" => Some("SBI"),
+        "irctc" => Some("IRCTC"),
+        "x" | "twitter" => Some("X (Twitter)"),
+        "aws" => Some("AWS"),
+        "ibm" => Some("IBM"),
+        "npm" => Some("npm"),
+        "npmjs" => Some("npm"),
+        "pypi" => Some("PyPI"),
+        "imdb" => Some("IMDb"),
+        "espn" => Some("ESPN"),
+        "nasa" => Some("NASA"),
+        "protonmail" => Some("Proton Mail"),
+        "gmail" => Some("Gmail"),
+        "icloud" => Some("iCloud"),
+        "hotstar" => Some("Hotstar"),
+        "flipkart" => Some("Flipkart"),
+        "swiggy" => Some("Swiggy"),
+        "zomato" => Some("Zomato"),
+        "paytm" => Some("Paytm"),
+        "razorpay" => Some("Razorpay"),
+        "myntra" => Some("Myntra"),
+        "supabase" => Some("Supabase"),
+        "leetcode" => Some("LeetCode"),
+        "hackerrank" => Some("HackerRank"),
+        "codeforces" => Some("Codeforces"),
+        "geeksforgeeks" => Some("GeeksforGeeks"),
+        "netflix" => Some("Netflix"),
+        "spotify" => Some("Spotify"),
+        "instagram" => Some("Instagram"),
+        "facebook" => Some("Facebook"),
+        "reddit" => Some("Reddit"),
+        "discord" => Some("Discord"),
+        "telegram" => Some("Telegram"),
+        "notion" => Some("Notion"),
+        "slack" => Some("Slack"),
+        "figma" => Some("Figma"),
+        "dropbox" => Some("Dropbox"),
+        "zoom" => Some("Zoom"),
+        "twitch" => Some("Twitch"),
+        "amazon" => Some("Amazon"),
+        "google" => Some("Google"),
+        "microsoft" => Some("Microsoft"),
+        "apple" => Some("Apple"),
+        "claude" => Some("Claude"),
+        "vercel" => Some("Vercel"),
+        "netlify" => Some("Netlify"),
+        "stripe" => Some("Stripe"),
+        "adobe" => Some("Adobe"),
+        "canva" => Some("Canva"),
+        "airbnb" => Some("Airbnb"),
+        "uber" => Some("Uber"),
+        "steam" | "steampowered" => Some("Steam"),
+        "epicgames" => Some("Epic Games"),
+        "pinterest" => Some("Pinterest"),
+        "snapchat" => Some("Snapchat"),
+        "quora" => Some("Quora"),
+        "medium" => Some("Medium"),
+        "coursera" => Some("Coursera"),
+        "udemy" => Some("Udemy"),
+        "duolingo" => Some("Duolingo"),
+        _ => None,
+    }
+}
+
+/// Title-case a slug like `my-cool_app` into `My Cool App`.
+fn humanize_slug(slug: &str) -> String {
+    slug.split(['-', '_', '.'])
+        .filter(|part| !part.is_empty())
+        .map(|word| {
+            let mut chars = word.chars();
+            match chars.next() {
+                Some(first) => {
+                    let mut out = String::with_capacity(word.len());
+                    for c in first.to_uppercase() {
+                        out.push(c);
+                    }
+                    out.push_str(&chars.as_str().to_ascii_lowercase());
+                    out
+                }
+                None => String::new(),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Extract the registrable domain label from a normalized lowercase host.
+fn extract_domain_label(host: &str) -> &str {
+    // Strip leading generic subdomains only when there are more segments left.
+    let mut labels: Vec<&str> = host.split('.').filter(|p| !p.is_empty()).collect();
+    if labels.is_empty() {
+        return host;
+    }
+
+    // Handle multi-part public suffixes such as `amazon.co.in` or `bbc.co.uk`.
+    if labels.len() >= 3 {
+        let last_two = format!("{}.{}", labels[labels.len() - 2], labels[labels.len() - 1]);
+        if MULTI_PART_TLDS.contains(&last_two.as_str()) {
+            return labels[labels.len() - 3];
+        }
+    }
+
+    if labels.len() >= 2 {
+        labels.pop(); // drop TLD
+        while labels.len() > 1 && GENERIC_SUBDOMAINS.contains(&labels[0]) {
+            labels.remove(0);
+        }
+        return labels[labels.len() - 1];
+    }
+
+    labels[0]
+}
+
+/// Derive a clean human-readable entry name from a URL or Android app URI.
+fn smart_name_from_url(url: &str) -> String {
+    let trimmed = url.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+
+    // Handle Chrome/Android exported app URIs like `android://hash@com.instagram.android/`.
+    if trimmed.to_ascii_lowercase().starts_with("android://") {
+        let pkg = trimmed
+            .rsplit('@')
+            .next()
+            .unwrap_or("")
+            .trim_matches('/')
+            .to_ascii_lowercase();
+        let meaningful: Vec<&str> = pkg
+            .split('.')
+            .filter(|seg| {
+                !matches!(
+                    *seg,
+                    "" | "com" | "org" | "net" | "io" | "in" | "co" | "app" | "android" | "mobile"
+                        | "shopping" | "client" | "music" | "messenger"
+                )
+            })
+            .collect();
+        if let Some(first) = meaningful.first() {
+            if let Some(brand) = known_brand_for_label(first) {
+                return brand.to_string();
+            }
+            return humanize_slug(first);
+        }
+    }
+
+    let host = extract_host(trimmed);
+    if host.is_empty() {
+        return String::new();
+    }
+
+    if host == "localhost"
+        || host.starts_with('[')
+        || host
+            .split('.')
+            .all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()))
+    {
+        return host;
+    }
+
+    if let Some(brand) = known_brand_for_host(&host) {
+        return brand.to_string();
+    }
+
+    // Check subdomains against known brands only as a full-host fallback above;
+    // otherwise use the registrable domain label (e.g. `mail.yahoo.com` -> `Yahoo`).
+    let label = extract_domain_label(&host);
+    if let Some(brand) = known_brand_for_label(label) {
+        return brand.to_string();
+    }
+
+    let humanized = humanize_slug(label);
+    if humanized.is_empty() {
+        host
+    } else {
+        humanized
+    }
+}
+
+/// Choose the cleanest display title for an imported login entry.
+fn resolve_title(raw_title: &str, raw_url: &str, raw_username: &str) -> String {
+    let title_trimmed = raw_title.trim();
+    if !title_trimmed.is_empty() && !looks_like_url_or_domain(title_trimmed) {
+        return title_trimmed.to_string();
+    }
+
+    // Prefer deriving the name from the URL column; if empty, derive from the URL-like title.
+    let from_url = if !raw_url.trim().is_empty() {
+        smart_name_from_url(raw_url)
+    } else {
+        String::new()
+    };
+    if !from_url.is_empty() {
+        return from_url;
+    }
+
+    if !title_trimmed.is_empty() {
+        let from_title = smart_name_from_url(title_trimmed);
+        if !from_title.is_empty() {
+            return from_title;
+        }
+        return title_trimmed.to_string();
+    }
+
+    if !raw_username.trim().is_empty() {
+        raw_username.trim().to_string()
+    } else {
+        "Imported Login".to_string()
+    }
 }
 
 fn build_dedup_key(url: Option<&str>, title: &str, username: Option<&str>) -> String {
@@ -400,18 +727,7 @@ fn parse_row(
         None
     };
 
-    let title = if !raw_title.is_empty() {
-        raw_title.to_string()
-    } else {
-        let host = extract_host(raw_url);
-        if !host.is_empty() {
-            host
-        } else if !raw_username.is_empty() {
-            raw_username.to_string()
-        } else {
-            "Imported Login".to_string()
-        }
-    };
+    let title = resolve_title(raw_title, raw_url, raw_username);
 
     let mut tags: Vec<String> = Vec::new();
     if let Some(tag) = default_tag {
@@ -480,10 +796,11 @@ pub fn preview_csv(
     let mut seen_keys = build_existing_keys(existing_entries);
 
     let data_rows = &records[1..];
+    let total_rows = data_rows.len();
     let mut ready_count = 0usize;
     let mut duplicate_count = 0usize;
     let mut skipped_count = 0usize;
-    let mut sample_rows = Vec::with_capacity(MAX_PREVIEW_ROWS.min(data_rows.len()));
+    let mut sample_rows = Vec::with_capacity(MAX_PREVIEW_ROWS.min(total_rows));
 
     for row in data_rows {
         let mut parsed = parse_row(row, &cols, default_tag.as_deref());
@@ -537,7 +854,7 @@ pub fn preview_csv(
     Ok(CsvImportPreview {
         format: cols.format,
         headers,
-        total_rows: data_rows.len(),
+        total_rows,
         ready_count,
         duplicate_count,
         skipped_count,
@@ -675,7 +992,7 @@ GitHub,https://github.com/login,alice@example.com,\"s3cr3t,p@ss\"\"word\",\"Line
         assert_eq!(preview.skipped_count, 0);
         assert_eq!(preview.sample_rows[0].title, "GitHub");
         assert!(preview.sample_rows[0].has_password);
-        assert_eq!(preview.sample_rows[1].title, "reddit.com");
+        assert_eq!(preview.sample_rows[1].title, "Reddit");
     }
 
     #[test]
@@ -687,7 +1004,46 @@ GitHub,https://github.com/login,alice@example.com,\"s3cr3t,p@ss\"\"word\",\"Line
         assert_eq!(preview.format, "Firefox");
         assert_eq!(preview.total_rows, 1);
         assert_eq!(preview.ready_count, 1);
-        assert_eq!(preview.sample_rows[0].title, "accounts.google.com");
+        assert_eq!(preview.sample_rows[0].title, "Google");
+    }
+
+    #[test]
+    fn test_smart_title_naming_from_links() {
+        let csv = "name,url,username,password,note\n\
+https://accounts.google.com/signin,https://accounts.google.com/signin,u1,p1,\n\
+mail.google.com,https://mail.google.com/mail,u2,p2,\n\
+www.amazon.co.in,https://www.amazon.co.in/ap/signin,u3,p3,\n\
+https://signin.aws.amazon.com/oauth,https://signin.aws.amazon.com/oauth,u4,p4,\n\
+login.microsoftonline.com,https://login.microsoftonline.com/,u5,p5,\n\
+my-cool-app.dev,https://auth.my-cool-app.dev/login,u6,p6,\n\
+,android://abc123@com.instagram.android/,u7,p7,\n\
+My Work Portal,https://portal.internal.example.com/login,u8,p8,\n";
+
+        let preview = preview_csv(csv, &[], &ImportOptions::default()).unwrap();
+        let titles: Vec<&str> = preview
+            .sample_rows
+            .iter()
+            .map(|r| r.title.as_str())
+            .collect();
+        assert_eq!(
+            titles,
+            vec![
+                "Google",
+                "Gmail",
+                "Amazon",
+                "AWS",
+                "Microsoft",
+                "My Cool App",
+                "Instagram",
+                "My Work Portal",
+            ]
+        );
+
+        // Bare domain in name column with empty URL still gets humanized
+        assert_eq!(resolve_title("github.com", "", ""), "GitHub");
+        assert_eq!(resolve_title("https://x.com/i/flow/login", "", ""), "X (Twitter)");
+        assert_eq!(resolve_title("http://localhost:3000/login", "", ""), "localhost");
+        assert_eq!(resolve_title("Dr. Smith", "https://clinic.example.com", ""), "Dr. Smith");
     }
 
     #[test]
