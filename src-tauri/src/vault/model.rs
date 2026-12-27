@@ -127,3 +127,17 @@ impl From<Entry> for EntryListItem {
         }
     }
 }
+
+/// Lightweight entry stored in the Trash Bin (no secrets).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TrashEntryItem {
+    pub id: Uuid,
+    pub entry_type: EntryType,
+    pub title: String,
+    pub username: Option<String>,
+    pub url_patterns: Vec<String>,
+    pub app_patterns: Vec<String>,
+    pub tags: Vec<String>,
+    pub favorite: bool,
+    pub deleted_at: DateTime<Utc>,
+}

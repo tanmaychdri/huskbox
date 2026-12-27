@@ -20,7 +20,7 @@ use crate::vault::{
     CsvImportPreview, EntryDraft, ExportOptions, ExportSummary, ImportOptions, ImportSummary,
     VaultStore, export_csv_to_dir, import_csv_into_store, preview_csv,
 };
-use crate::vault::model::EntryListItem;
+use crate::vault::model::{EntryListItem, TrashEntryItem};
 use crate::auth::{HelloAuth, SessionState};
 use crate::auth::session::UnlockMethod;
 use crate::settings::{AppSettings, SettingsStore};
@@ -463,11 +463,37 @@ pub fn entry_save(draft: EntryDraft, state: State<AppState>) -> Result<String, S
     Ok(id.to_string())
 }
 
-/// Delete an entry.
+/// Move an entry to the Trash Bin (soft delete).
 #[tauri::command]
 pub fn entry_delete(id: String, state: State<AppState>) -> Result<(), String> {
     let uuid = id.parse::<Uuid>().map_err(|e| e.to_string())?;
     state.vault.entry_delete(&uuid).map_err(|e| e.to_string())
+}
+
+/// List all entries currently in the Trash Bin (no secrets).
+#[tauri::command]
+pub fn entries_list_trash(state: State<AppState>) -> Result<Vec<TrashEntryItem>, String> {
+    state.vault.entries_list_trash().map_err(|e| e.to_string())
+}
+
+/// Restore an entry from the Trash Bin back to the vault.
+#[tauri::command]
+pub fn entry_restore(id: String, state: State<AppState>) -> Result<(), String> {
+    let uuid = id.parse::<Uuid>().map_err(|e| e.to_string())?;
+    state.vault.entry_restore(&uuid).map_err(|e| e.to_string())
+}
+
+/// Permanently delete a single entry from the Trash Bin.
+#[tauri::command]
+pub fn entry_delete_permanent(id: String, state: State<AppState>) -> Result<(), String> {
+    let uuid = id.parse::<Uuid>().map_err(|e| e.to_string())?;
+    state.vault.entry_delete_permanent(&uuid).map_err(|e| e.to_string())
+}
+
+/// Permanently delete all entries in the Trash Bin.
+#[tauri::command]
+pub fn entries_empty_trash(state: State<AppState>) -> Result<usize, String> {
+    state.vault.entries_empty_trash().map_err(|e| e.to_string())
 }
 
 /// Preview a browser-exported CSV file without returning plaintext passwords.

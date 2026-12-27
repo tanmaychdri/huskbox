@@ -17,7 +17,7 @@ use zeroize::Zeroize;
 use crate::error::AppError;
 use crate::crypto::aead::{encrypt_str, decrypt_str};
 use super::migrations::run_migrations;
-use super::model::{Entry, EntryDraft, EntryListItem, EntryType};
+use super::model::{Entry, EntryDraft, EntryListItem, EntryType, TrashEntryItem};
 
 const MAX_PASSWORD_HISTORY: usize = 5;
 
@@ -110,7 +110,7 @@ impl VaultStore {
 
     // ── Entries ──────────────────────────────────────────────────────────
 
-    /// List all entries (no secrets — password/notes not decrypted).
+    /// List all active (non-trashed) entries (no secrets — password/notes not decrypted).
     pub fn entries_list(&self, query: Option<&str>) -> Result<Vec<EntryListItem>, AppError> {
         self.require_open()?;
         self.with_conn(|conn| {
@@ -118,12 +118,13 @@ impl VaultStore {
                 "SELECT id, entry_type, title, username, url_patterns, app_patterns, tags,
                         favorite, updated_at, last_used_at
                  FROM entries
-                 WHERE title LIKE ?1 OR username LIKE ?1
+                 WHERE deleted_at IS NULL AND (title LIKE ?1 OR username LIKE ?1)
                  ORDER BY favorite DESC, updated_at DESC"
             } else {
                 "SELECT id, entry_type, title, username, url_patterns, app_patterns, tags,
                         favorite, updated_at, last_used_at
                  FROM entries
+                 WHERE deleted_at IS NULL
                  ORDER BY favorite DESC, updated_at DESC"
             };
 
@@ -392,20 +393,94 @@ impl VaultStore {
         Ok(inserted)
     }
 
-    /// Delete an entry and its password history.
+    /// Move an entry to the Trash Bin (soft delete).
     pub fn entry_delete(&self, id: &Uuid) -> Result<(), AppError> {
+        self.require_open()?;
+        let now = Utc::now().to_rfc3339();
+        self.with_conn(|conn| {
+            let affected = conn
+                .execute(
+                    "UPDATE entries SET deleted_at = ?1 WHERE id = ?2 AND deleted_at IS NULL",
+                    params![now, id.to_string()],
+                )
+                .map_err(AppError::Database)?;
+            if affected == 0 {
+                return Err(AppError::EntryNotFound(id.to_string()));
+            }
+            tracing::info!("Entry moved to trash");
+            Ok(())
+        })
+    }
+
+    /// List all entries currently in the Trash Bin (no secrets).
+    pub fn entries_list_trash(&self) -> Result<Vec<TrashEntryItem>, AppError> {
+        self.require_open()?;
+        self.with_conn(|conn| {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT id, entry_type, title, username, url_patterns, app_patterns, tags,
+                            favorite, deleted_at
+                     FROM entries
+                     WHERE deleted_at IS NOT NULL
+                     ORDER BY deleted_at DESC",
+                )
+                .map_err(AppError::Database)?;
+
+            let rows = stmt
+                .query_map([], row_to_trash_item)
+                .map_err(AppError::Database)?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(AppError::Database)?;
+            Ok(rows)
+        })
+    }
+
+    /// Restore an entry from the Trash Bin back to the active vault.
+    pub fn entry_restore(&self, id: &Uuid) -> Result<(), AppError> {
+        self.require_open()?;
+        let now = Utc::now().to_rfc3339();
+        self.with_conn(|conn| {
+            let affected = conn
+                .execute(
+                    "UPDATE entries SET deleted_at = NULL, updated_at = ?1 WHERE id = ?2 AND deleted_at IS NOT NULL",
+                    params![now, id.to_string()],
+                )
+                .map_err(AppError::Database)?;
+            if affected == 0 {
+                return Err(AppError::EntryNotFound(id.to_string()));
+            }
+            tracing::info!("Entry restored from trash");
+            Ok(())
+        })
+    }
+
+    /// Permanently delete a single entry from the Trash Bin (cascades password history).
+    pub fn entry_delete_permanent(&self, id: &Uuid) -> Result<(), AppError> {
         self.require_open()?;
         self.with_conn(|conn| {
             let affected = conn
                 .execute(
-                    "DELETE FROM entries WHERE id = ?1",
+                    "DELETE FROM entries WHERE id = ?1 AND deleted_at IS NOT NULL",
                     params![id.to_string()],
                 )
                 .map_err(AppError::Database)?;
             if affected == 0 {
                 return Err(AppError::EntryNotFound(id.to_string()));
             }
+            tracing::info!("Entry permanently deleted from trash");
             Ok(())
+        })
+    }
+
+    /// Permanently delete all entries currently in the Trash Bin.
+    pub fn entries_empty_trash(&self) -> Result<usize, AppError> {
+        self.require_open()?;
+        self.with_conn(|conn| {
+            let deleted = conn
+                .execute("DELETE FROM entries WHERE deleted_at IS NOT NULL", [])
+                .map_err(AppError::Database)?;
+            tracing::info!(deleted, "Trash bin emptied");
+            Ok(deleted)
         })
     }
 
@@ -527,6 +602,27 @@ fn row_to_list_item(row: &rusqlite::Row<'_>) -> rusqlite::Result<EntryListItem> 
     })
 }
 
+fn row_to_trash_item(row: &rusqlite::Row<'_>) -> rusqlite::Result<TrashEntryItem> {
+    let id_str: String = row.get(0)?;
+    let type_str: String = row.get(1)?;
+    let url_patterns_json: String = row.get(4)?;
+    let app_patterns_json: String = row.get(5)?;
+    let tags_json: String = row.get(6)?;
+    let deleted_str: String = row.get(8)?;
+
+    Ok(TrashEntryItem {
+        id: id_str.parse().unwrap_or_default(),
+        entry_type: type_str.parse().unwrap_or(EntryType::Login),
+        title: row.get(2)?,
+        username: row.get(3)?,
+        url_patterns: serde_json::from_str(&url_patterns_json).unwrap_or_default(),
+        app_patterns: serde_json::from_str(&app_patterns_json).unwrap_or_default(),
+        tags: serde_json::from_str(&tags_json).unwrap_or_default(),
+        favorite: row.get::<_, i32>(7)? != 0,
+        deleted_at: deleted_str.parse().unwrap_or_else(|_| Utc::now()),
+    })
+}
+
 fn hex_encode(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
@@ -573,6 +669,43 @@ mod tests {
         // Purging all removes the remaining secure note
         let deleted_all = store.entries_purge(false).unwrap();
         assert_eq!(deleted_all, 1);
+        assert!(store.entries_list(None).unwrap().is_empty());
+
+        store.lock();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_trash_bin_soft_delete_restore_and_empty() {
+        let dir = std::env::temp_dir().join(format!("huskbox_trash_test_{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = VaultStore::new(dir.join("vault.db"));
+        store.create(&[0x77u8; 32], "{}").unwrap();
+
+        let id1 = store.entry_save(&make_draft(EntryType::Login, "GitHub")).unwrap();
+        let id2 = store.entry_save(&make_draft(EntryType::Login, "Google")).unwrap();
+
+        // Soft delete moves to Trash and hides from active entries_list
+        store.entry_delete(&id1).unwrap();
+        store.entry_delete(&id2).unwrap();
+        assert!(store.entries_list(None).unwrap().is_empty());
+        assert_eq!(store.entries_list_trash().unwrap().len(), 2);
+
+        // Restore brings entry back to active vault
+        store.entry_restore(&id1).unwrap();
+        assert_eq!(store.entries_list(None).unwrap().len(), 1);
+        assert_eq!(store.entries_list_trash().unwrap().len(), 1);
+
+        // Empty trash permanently deletes remaining trashed items only
+        let emptied = store.entries_empty_trash().unwrap();
+        assert_eq!(emptied, 1);
+        assert!(store.entries_list_trash().unwrap().is_empty());
+        assert_eq!(store.entries_list(None).unwrap().len(), 1);
+
+        // Permanent single delete from trash
+        store.entry_delete(&id1).unwrap();
+        store.entry_delete_permanent(&id1).unwrap();
+        assert!(store.entries_list_trash().unwrap().is_empty());
         assert!(store.entries_list(None).unwrap().is_empty());
 
         store.lock();

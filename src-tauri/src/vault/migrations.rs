@@ -3,7 +3,7 @@
 use rusqlite::Connection;
 use crate::error::AppError;
 
-pub const CURRENT_SCHEMA_VERSION: u32 = 1;
+pub const CURRENT_SCHEMA_VERSION: u32 = 2;
 
 /// Apply all pending migrations to bring the DB to the current schema version.
 pub fn run_migrations(conn: &Connection) -> Result<(), AppError> {
@@ -11,6 +11,10 @@ pub fn run_migrations(conn: &Connection) -> Result<(), AppError> {
     if version < 1 {
         migrate_v0_to_v1(conn)?;
         set_schema_version(conn, 1)?;
+    }
+    if version < 2 {
+        migrate_v1_to_v2(conn)?;
+        set_schema_version(conn, 2)?;
     }
     Ok(())
 }
@@ -82,4 +86,24 @@ fn migrate_v0_to_v1(conn: &Connection) -> Result<(), AppError> {
         "#,
     )
     .map_err(AppError::Database)
+}
+
+/// Schema v2: add `deleted_at` column for soft-delete Trash Bin support.
+fn migrate_v1_to_v2(conn: &Connection) -> Result<(), AppError> {
+    // Ignore duplicate-column errors if a DB already had the column added.
+    let has_col: bool = conn
+        .prepare("PRAGMA table_info(entries)")
+        .map_err(AppError::Database)?
+        .query_map([], |row| row.get::<_, String>(1))
+        .map_err(AppError::Database)?
+        .filter_map(Result::ok)
+        .any(|name| name == "deleted_at");
+
+    if !has_col {
+        conn.execute_batch("ALTER TABLE entries ADD COLUMN deleted_at TEXT;")
+            .map_err(AppError::Database)?;
+    }
+
+    conn.execute_batch("CREATE INDEX IF NOT EXISTS idx_entries_deleted ON entries(deleted_at);")
+        .map_err(AppError::Database)
 }

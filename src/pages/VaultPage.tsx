@@ -7,16 +7,17 @@ import { useState, useEffect, useMemo, useCallback } from "react";
 import { useNavigate } from "react-router-dom";
 import { motion, AnimatePresence } from "framer-motion";
 import {
-  Star, Key, FileText, CreditCard, User, Search, Plus,
-  Activity, Dna, Settings, Lock, Eye, EyeOff, Copy, Check,
+  Star, Key, FileText, CreditCard, User, Search, Plus, LayoutGrid, Command,
+  Activity, Dna, Settings, Lock, Eye, EyeOff, Copy, Check, Hash, RotateCcw,
   Trash2, Edit3, Globe, AppWindow, Clock, Tag,
   AlertTriangle, ShieldCheck, Sun, Moon, ScanFace, RefreshCw, Download, Upload
 } from "lucide-react";
 import {
   entriesList, entryGetFull, entryReveal, entrySave, entryDelete,
+  entriesListTrash, entryRestore, entryDeletePermanent, entriesEmptyTrash,
   vaultLock, settingsGet, settingsSet, vaultSetPin, vaultHasPin,
   vaultHasFaceId, vaultRemoveFaceId, vaultPurgeEntries, generatorGenerate,
-  type EntryListItem, type Entry, type EntryDraft, type AppSettings,
+  type EntryListItem, type TrashEntryItem, type Entry, type EntryDraft, type AppSettings,
   type GeneratorOptions
 } from "@/lib/tauri";
 import { useVaultStore } from "@/stores/vault";
@@ -32,7 +33,7 @@ import { useDebounce } from "@/hooks/useDebounce";
 import { HuskLogo } from "@/components/HuskLogo";
 import type { CategoryFilter, SortOption } from "@/components/vault";
 
-type SidebarCategory = "all" | "favorites" | "login" | "secure_note" | "card" | "identity" | "health" | "generator" | "settings";
+type SidebarCategory = "all" | "favorites" | "login" | "secure_note" | "card" | "identity" | "trash" | "health" | "generator" | "settings";
 
 const isVaultCategory = (cat: SidebarCategory): boolean => {
   return cat === "all" || cat === "favorites" || cat === "login" || cat === "secure_note" || cat === "card" || cat === "identity";
@@ -40,12 +41,13 @@ const isVaultCategory = (cat: SidebarCategory): boolean => {
 
 export function VaultPage() {
   const navigate = useNavigate();
-  const { setStatus } = useVaultStore();
+  const { setStatus, setEntries: setStoreEntries } = useVaultStore();
   const { showToast, copyToast } = useToast();
 
   // Navigation state
   const [category, setCategory] = useState<SidebarCategory>("all");
   const [entries, setEntries] = useState<EntryListItem[]>([]);
+  const [trashEntries, setTrashEntries] = useState<TrashEntryItem[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [selectedEntry, setSelectedEntry] = useState<Entry | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
@@ -53,6 +55,7 @@ export function VaultPage() {
   // ── Grid-specific state (Task 15) ───────────────────────────────────────
   const [expandedCapsuleId, setExpandedCapsuleId] = useState<string | null>(null);
   const [gridCategory, setGridCategory] = useState<CategoryFilter>("all");
+  const [activeTag, setActiveTag] = useState<string | null>(null);
   const [gridSort, setGridSort] = useState<SortOption>("last_used");
   const [gridSearch, setGridSearch] = useState("");
   const debouncedGridSearch = useDebounce(gridSearch, 150);
@@ -73,6 +76,8 @@ export function VaultPage() {
   const [purgeAllTypes, setPurgeAllTypes] = useState(false);
   const [purgeConfirmText, setPurgeConfirmText] = useState("");
   const [purging, setPurging] = useState(false);
+  const [emptyTrashModalOpen, setEmptyTrashModalOpen] = useState(false);
+  const [emptyingTrash, setEmptyingTrash] = useState(false);
   const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(null);
 
   // Settings
@@ -150,21 +155,36 @@ export function VaultPage() {
     ? Math.min(100, genWordCount * 25)
     : Math.min(100, Math.round((genLength / 32) * 100));
 
-  // Category change handler
+  // Category change handler — keeps left sidebar and VaultHeader grid filter in sync
   const handleSelectCategory = useCallback((cat: SidebarCategory) => {
     setCategory(cat);
     setSearchQuery("");
+    if (isVaultCategory(cat)) {
+      setGridCategory(cat as CategoryFilter);
+      setActiveTag(null);
+      setExpandedCapsuleId(null);
+    }
   }, []);
 
-  // Load entries
+  // Tag filter handler — jumps straight to vault grid filtered by tag
+  const handleSelectTag = useCallback((tag: string) => {
+    setCategory("all");
+    setGridCategory("all");
+    setExpandedCapsuleId(null);
+    setActiveTag((prev) => (prev === tag ? null : tag));
+  }, []);
+
+  // Load entries (and keep global store in sync for CommandPalette)
   const fetchEntries = useCallback(async () => {
     try {
-      const list = await entriesList();
+      const [list, trashed] = await Promise.all([entriesList(), entriesListTrash()]);
       setEntries(list);
+      setStoreEntries(list);
+      setTrashEntries(trashed);
     } catch (e) {
       console.error("Failed to fetch entries:", e);
     }
-  }, []);
+  }, [setStoreEntries]);
 
   useEffect(() => {
     fetchEntries();
@@ -217,6 +237,12 @@ export function VaultPage() {
       if (gridCategory === "card" && item.entry_type !== "card") return false;
       if (gridCategory === "identity" && item.entry_type !== "identity") return false;
 
+      // Sidebar tag filter
+      if (activeTag) {
+        const hasTag = item.tags?.some((t) => t.toLowerCase() === activeTag.toLowerCase());
+        if (!hasTag) return false;
+      }
+
       // Search filter (debounced)
       if (debouncedGridSearch.trim()) {
         const q = debouncedGridSearch.toLowerCase();
@@ -245,7 +271,26 @@ export function VaultPage() {
     });
 
     return result;
-  }, [entries, gridCategory, gridSort, debouncedGridSearch]);
+  }, [entries, gridCategory, activeTag, gridSort, debouncedGridSearch]);
+
+  // Unique tags with live counts for the sidebar Tags section
+  const tagCounts = useMemo(() => {
+    const map = new Map<string, { label: string; count: number }>();
+    for (const item of entries) {
+      for (const raw of item.tags || []) {
+        const trimmed = raw.trim();
+        if (!trimmed) continue;
+        const key = trimmed.toLowerCase();
+        const existing = map.get(key);
+        if (existing) {
+          existing.count += 1;
+        } else {
+          map.set(key, { label: trimmed, count: 1 });
+        }
+      }
+    }
+    return Array.from(map.values()).sort((a, b) => b.count - a.count || a.label.localeCompare(b.label));
+  }, [entries]);
 
   // Synchronize selectedId with current filtered entries and category
   useEffect(() => {
@@ -450,16 +495,56 @@ export function VaultPage() {
     showToast({ type: "success", title: "Item saved to vault" });
   };
 
-  // Delete entry handler
+  // Move entry to Trash Bin handler
   const handleDelete = async (id: string) => {
     try {
       await entryDelete(id);
       setDeleteConfirmId(null);
       if (selectedId === id) setSelectedId(null);
       await fetchEntries();
-      showToast({ type: "info", title: "Item removed from vault" });
+      showToast({ type: "info", title: "Moved to Trash" });
     } catch (e) {
-      showToast({ type: "error", title: "Failed to delete item" });
+      showToast({ type: "error", title: "Failed to move item to Trash" });
+    }
+  };
+
+  // Restore entry from Trash Bin
+  const handleRestoreFromTrash = async (id: string) => {
+    try {
+      await entryRestore(id);
+      await fetchEntries();
+      showToast({ type: "success", title: "Item restored to vault" });
+    } catch {
+      showToast({ type: "error", title: "Failed to restore item" });
+    }
+  };
+
+  // Permanently delete a single item from Trash Bin
+  const handleDeletePermanent = async (id: string) => {
+    try {
+      await entryDeletePermanent(id);
+      await fetchEntries();
+      showToast({ type: "info", title: "Item permanently deleted" });
+    } catch {
+      showToast({ type: "error", title: "Failed to permanently delete item" });
+    }
+  };
+
+  // Empty entire Trash Bin
+  const handleEmptyTrash = async () => {
+    setEmptyingTrash(true);
+    try {
+      const count = await entriesEmptyTrash();
+      setEmptyTrashModalOpen(false);
+      await fetchEntries();
+      showToast({
+        type: "info",
+        title: `Emptied Trash (${count} ${count === 1 ? "item" : "items"} deleted)`,
+      });
+    } catch {
+      showToast({ type: "error", title: "Failed to empty Trash" });
+    } finally {
+      setEmptyingTrash(false);
     }
   };
 
@@ -539,29 +624,30 @@ export function VaultPage() {
     <div className="flex w-full h-[calc(100vh-42px)] overflow-hidden bg-[var(--bg)] text-[var(--text)]">
       {/* ── Pane 1: Sidebar ──────────────────────────────────────────────── */}
       <aside className="w-60 shrink-0 border-r border-[var(--border)] bg-[var(--bg-elev)]/50 flex flex-col justify-between select-none">
-        <div className="p-3 flex flex-col gap-6 overflow-y-auto">
+        <div className="p-3 flex flex-col gap-5 overflow-y-auto flex-1 min-h-0">
           {/* Categories */}
           <div className="flex flex-col gap-0.5">
-            <div className="px-3 py-1.5 text-[10px] font-semibold text-[var(--text-dim)] uppercase tracking-wider">
+            <div className="px-3 py-1 text-[10px] font-semibold text-[var(--text-dim)] uppercase tracking-wider">
               Vault Items
             </div>
 
             {[
-              { id: "all", label: "All Items", icon: Key, count: counts.all },
+              { id: "all", label: "All Items", icon: LayoutGrid, count: counts.all },
               { id: "favorites", label: "Favorites", icon: Star, count: counts.favorites },
               { id: "login", label: "Logins", icon: Key, count: counts.login },
               { id: "secure_note", label: "Secure Notes", icon: FileText, count: counts.secure_note },
               { id: "card", label: "Cards", icon: CreditCard, count: counts.card },
               { id: "identity", label: "Identities", icon: User, count: counts.identity },
+              { id: "trash", label: "Trash", icon: Trash2, count: trashEntries.length },
             ].map((item) => {
-              const active = category === item.id;
+              const active = category === item.id && !activeTag;
               const Icon = item.icon;
               return (
                 <button
                   key={item.id}
                   type="button"
                   onClick={() => handleSelectCategory(item.id as SidebarCategory)}
-                  className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs font-medium transition ${active
+                  className={`w-full flex items-center justify-between px-3 py-1.5 rounded-xl text-xs font-medium transition cursor-pointer ${active
                     ? "bg-[var(--accent)] text-[var(--accent-fg)] shadow-sm"
                     : "text-[var(--text)] hover:bg-[var(--bg-hover)]"
                     }`}
@@ -583,10 +669,64 @@ export function VaultPage() {
             })}
           </div>
 
-          {/* Tools & Settings */}
+          {/* Dynamic Tags Section */}
           <div className="flex flex-col gap-0.5">
-            <div className="px-3 py-1.5 text-[10px] font-semibold text-[var(--text-dim)] uppercase tracking-wider">
-              Tools & Security
+            <div className="px-3 py-1 flex items-center justify-between">
+              <span className="text-[10px] font-semibold text-[var(--text-dim)] uppercase tracking-wider">
+                Tags
+              </span>
+              {activeTag && (
+                <button
+                  type="button"
+                  onClick={() => setActiveTag(null)}
+                  className="text-[10px] text-[var(--text-dim)] hover:text-[var(--text)] underline cursor-pointer"
+                >
+                  Clear
+                </button>
+              )}
+            </div>
+
+            {tagCounts.length === 0 ? (
+              <div className="px-3 py-1.5 text-[11px] text-[var(--text-dim)]/80 leading-relaxed">
+                Add tags to items to filter them here.
+              </div>
+            ) : (
+              <div className="flex flex-col gap-0.5 max-h-40 overflow-y-auto">
+                {tagCounts.slice(0, 12).map((tagItem) => {
+                  const isActive =
+                    isVaultCategory(category) &&
+                    activeTag?.toLowerCase() === tagItem.label.toLowerCase();
+                  return (
+                    <button
+                      key={tagItem.label.toLowerCase()}
+                      type="button"
+                      onClick={() => handleSelectTag(tagItem.label)}
+                      className={`w-full flex items-center justify-between px-3 py-1.5 rounded-xl text-xs font-medium transition cursor-pointer ${isActive
+                        ? "bg-[var(--accent)] text-[var(--accent-fg)] shadow-sm"
+                        : "text-[var(--text)] hover:bg-[var(--bg-hover)]"
+                        }`}
+                    >
+                      <span className="flex items-center gap-2 min-w-0">
+                        <Hash className={`w-3.5 h-3.5 shrink-0 ${isActive ? "text-current" : "text-[var(--text-dim)]"}`} />
+                        <span className="truncate">{tagItem.label}</span>
+                      </span>
+                      <span
+                        className={`text-[10px] px-1.5 py-0.5 rounded-full font-mono shrink-0 ml-2 ${isActive ? "bg-[var(--accent-fg)]/20 text-[var(--accent-fg)]" : "bg-[var(--bg-hover)] text-[var(--text-dim)]"
+                          }`}
+                      >
+                        {tagItem.count}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          {/* Tools & Security */}
+          <div className="flex flex-col gap-0.5">
+            <div className="px-3 py-1 text-[10px] font-semibold text-[var(--text-dim)] uppercase tracking-wider">
+              Tools &amp; Security
             </div>
 
             {[
@@ -601,7 +741,7 @@ export function VaultPage() {
                   key={item.id}
                   type="button"
                   onClick={() => handleSelectCategory(item.id as SidebarCategory)}
-                  className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-medium transition ${active
+                  className={`w-full flex items-center gap-2.5 px-3 py-1.5 rounded-xl text-xs font-medium transition cursor-pointer ${active
                     ? "bg-[var(--accent)] text-[var(--accent-fg)] shadow-sm"
                     : "text-[var(--text)] hover:bg-[var(--bg-hover)]"
                     }`}
@@ -611,15 +751,64 @@ export function VaultPage() {
                 </button>
               );
             })}
+
+            <button
+              type="button"
+              onClick={() => setCommandPaletteOpen(true)}
+              className="w-full flex items-center justify-between px-3 py-1.5 rounded-xl text-xs font-medium text-[var(--text)] hover:bg-[var(--bg-hover)] transition cursor-pointer"
+            >
+              <span className="flex items-center gap-2.5">
+                <Command className="w-4 h-4 text-[var(--text-dim)]" />
+                <span>Quick Search</span>
+              </span>
+              <kbd className="px-1.5 py-0.5 text-[9px] font-mono bg-[var(--bg-hover)] text-[var(--text-dim)] border border-[var(--border)] rounded">
+                Ctrl+K
+              </kbd>
+            </button>
           </div>
+
+          {/* Vault Security Status Card */}
+          <button
+            type="button"
+            onClick={() => handleSelectCategory("settings")}
+            className="mt-auto w-full text-left p-3 rounded-xl bg-[var(--bg)]/70 border border-[var(--border)] hover:border-[var(--text-dim)] transition flex flex-col gap-2 cursor-pointer shrink-0"
+          >
+            <div className="flex items-center justify-between text-[10px] font-semibold uppercase tracking-wider text-[var(--text-dim)]">
+              <span className="flex items-center gap-1.5">
+                <ShieldCheck className="w-3.5 h-3.5 text-[var(--text)]" />
+                <span>Vault Status</span>
+              </span>
+              <span>Offline</span>
+            </div>
+            <div className="grid grid-cols-3 gap-1.5 text-[10px]">
+              <div className="flex flex-col">
+                <span className="text-[var(--text-dim)]">PIN</span>
+                <span className="font-semibold text-[var(--text)]">
+                  {hasPinConfigured ? "On" : "Off"}
+                </span>
+              </div>
+              <div className="flex flex-col">
+                <span className="text-[var(--text-dim)]">Face ID</span>
+                <span className="font-semibold text-[var(--text)]">
+                  {hasFaceId ? "On" : "Off"}
+                </span>
+              </div>
+              <div className="flex flex-col">
+                <span className="text-[var(--text-dim)]">Lock</span>
+                <span className="font-semibold text-[var(--text)]">
+                  {settings.auto_lock_minutes > 0 ? `${settings.auto_lock_minutes}m` : "Off"}
+                </span>
+              </div>
+            </div>
+          </button>
         </div>
 
         {/* Sidebar Footer */}
-        <div className="p-3 border-t border-[var(--border)] flex flex-col gap-2">
+        <div className="p-3 border-t border-[var(--border)] flex flex-col gap-2 shrink-0">
           <button
             type="button"
             onClick={handleLock}
-            className="w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs font-medium text-[var(--text)] hover:bg-[var(--bg-hover)] transition border border-[var(--border)]"
+            className="w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs font-medium text-[var(--text)] hover:bg-[var(--bg-hover)] transition border border-[var(--border)] cursor-pointer"
           >
             <div className="flex items-center gap-2">
               <Lock className="w-4 h-4 text-[var(--text-dim)]" />
@@ -649,7 +838,9 @@ export function VaultPage() {
             onSearchChange={setGridSearch}
             category={gridCategory}
             onCategoryChange={(cat) => {
+              setCategory(cat as SidebarCategory);
               setGridCategory(cat);
+              setActiveTag(null);
               setExpandedCapsuleId(null);
             }}
             sortBy={gridSort}
@@ -658,6 +849,24 @@ export function VaultPage() {
             onLock={handleLock}
             entriesCount={gridEntries.length}
           />
+          {activeTag && (
+            <div className="px-6 py-2 border-b border-[var(--border)]/60 bg-[var(--bg-elev)]/40 flex items-center justify-between text-xs shrink-0">
+              <span className="flex items-center gap-1.5 text-[var(--text-dim)]">
+                <Tag className="w-3.5 h-3.5" />
+                <span>Filtering by tag:</span>
+                <span className="px-2 py-0.5 rounded-full bg-[var(--accent)] text-[var(--accent-fg)] text-[11px] font-medium">
+                  #{activeTag}
+                </span>
+              </span>
+              <button
+                type="button"
+                onClick={() => setActiveTag(null)}
+                className="text-[11px] text-[var(--text-dim)] hover:text-[var(--text)] underline cursor-pointer"
+              >
+                Clear filter
+              </button>
+            </div>
+          )}
           {/* CapsuleGrid: responsive animated grid */}
           <div className="flex-1 overflow-y-auto">
             <CapsuleGrid
@@ -678,7 +887,93 @@ export function VaultPage() {
       {/* ── Pane 3: Health / Generator / Settings (not vault grid) ───────── */}
       {!isVaultCategory(category) && (
         <main className="flex-1 overflow-y-auto bg-[var(--bg-elev)]/30 flex flex-col min-w-0">
-          {category === "health" ? (
+          {category === "trash" ? (
+          /* Trash Bin View */
+          <div className="p-8 max-w-3xl mx-auto w-full flex flex-col gap-6">
+            <div className="flex items-center justify-between gap-4">
+              <div className="flex items-center gap-3">
+                <Trash2 className="w-6 h-6 text-[var(--accent)]" />
+                <div>
+                  <h1 className="text-lg font-bold">Trash Bin</h1>
+                  <p className="text-xs text-[var(--text-dim)]">
+                    Deleted items stay here until you restore or permanently remove them ({trashEntries.length}{" "}
+                    {trashEntries.length === 1 ? "item" : "items"})
+                  </p>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                disabled={trashEntries.length === 0}
+                onClick={() => setEmptyTrashModalOpen(true)}
+                className="hb-btn hb-btn-danger px-3.5 py-2 text-xs font-medium flex items-center gap-1.5 shrink-0 cursor-pointer disabled:opacity-40"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>Empty Trash</span>
+              </button>
+            </div>
+
+            {trashEntries.length === 0 ? (
+              <div className="glass-card rounded-2xl border border-[var(--border)] p-12 flex flex-col items-center justify-center text-center text-[var(--text-dim)]">
+                <Trash2 className="w-10 h-10 opacity-25 mb-3" />
+                <h2 className="text-sm font-semibold text-[var(--text)]">Trash is empty</h2>
+                <p className="text-xs mt-1 max-w-xs leading-relaxed">
+                  Items you delete from your vault are moved here so you can restore them anytime.
+                </p>
+              </div>
+            ) : (
+              <div className="glass-card rounded-2xl border border-[var(--border)] divide-y divide-[var(--border)]/60 overflow-hidden">
+                {trashEntries.map((item) => (
+                  <div
+                    key={item.id}
+                    className="px-4 py-3.5 flex items-center justify-between gap-4 hover:bg-[var(--bg-hover)]/50 transition"
+                  >
+                    <div className="flex items-center gap-3 min-w-0 flex-1">
+                      <LetterAvatar
+                        title={item.title}
+                        urls={item.url_patterns}
+                        apps={item.app_patterns}
+                        tags={item.tags}
+                        size="md"
+                      />
+                      <div className="min-w-0">
+                        <div className="text-sm font-semibold truncate">{item.title}</div>
+                        <div className="text-[11px] text-[var(--text-dim)] truncate flex items-center gap-2 mt-0.5">
+                          <span>{item.username || item.entry_type.replace("_", " ")}</span>
+                          <span>·</span>
+                          <span>
+                            Deleted {new Date(item.deleted_at).toLocaleDateString()}
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => void handleRestoreFromTrash(item.id)}
+                        className="hb-btn hb-btn-secondary px-3 py-1.5 text-xs font-medium flex items-center gap-1.5 cursor-pointer"
+                        title="Restore to vault"
+                      >
+                        <RotateCcw className="w-3.5 h-3.5" />
+                        <span>Restore</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleDeletePermanent(item.id)}
+                        className="p-2 rounded-lg text-[var(--text-dim)] hover:text-[var(--text)] hover:bg-[var(--bg-hover)] transition border border-[var(--border)] cursor-pointer"
+                        aria-label={`Permanently delete ${item.title}`}
+                        title="Delete permanently"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        ) : category === "health" ? (
           /* Password Health Dashboard */
           <div className="p-8 max-w-2xl mx-auto w-full flex flex-col gap-6">
             <div className="flex items-center gap-3">
@@ -1520,14 +1815,15 @@ export function VaultPage() {
         onOpenSettings={() => handleSelectCategory("settings")}
         onOpenHealth={() => handleSelectCategory("health")}
         onSelectEntry={(item) => {
-          if (!isVaultCategory(category)) {
-            setCategory("all");
-          }
+          setCategory("all");
+          setGridCategory("all");
+          setActiveTag(null);
           setSelectedId(item.id);
+          setExpandedCapsuleId(item.id);
         }}
       />
 
-      {/* ── Delete Confirmation Dialog ───────────────────────────────────── */}
+      {/* ── Delete Confirmation Dialog (Move to Trash) ───────────────────── */}
       <AnimatePresence>
         {deleteConfirmId && (
           <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
@@ -1545,11 +1841,11 @@ export function VaultPage() {
               className="w-full max-w-sm glass-card rounded-2xl p-6 border border-[var(--border)] shadow-2xl relative z-10 bg-[var(--bg-elev)] text-[var(--text)] flex flex-col gap-4"
             >
               <div className="flex items-center gap-3 text-[var(--text)]">
-                <AlertTriangle className="w-6 h-6 shrink-0" />
-                <h3 className="text-sm font-bold">Delete Item?</h3>
+                <Trash2 className="w-6 h-6 shrink-0" />
+                <h3 className="text-sm font-bold">Move to Trash?</h3>
               </div>
               <p className="text-xs text-[var(--text-dim)]">
-                This item and its password history will be permanently erased from your encrypted vault. This action cannot be undone.
+                This item will be moved to the Trash Bin. You can restore it or permanently delete it anytime.
               </p>
               <div className="flex items-center justify-end gap-2 pt-2">
                 <button
@@ -1564,7 +1860,65 @@ export function VaultPage() {
                   onClick={() => handleDelete(deleteConfirmId)}
                   className="hb-btn hb-btn-danger px-4 py-1.5 text-xs font-medium cursor-pointer"
                 >
-                  Delete Permanently
+                  Move to Trash
+                </button>
+              </div>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
+
+      {/* ── Empty Trash Confirmation Dialog ──────────────────────────────── */}
+      <AnimatePresence>
+        {emptyTrashModalOpen && (
+          <div
+            className="fixed inset-0 z-50 flex items-center justify-center p-4"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="empty-trash-title"
+          >
+            <motion.div
+              className="fixed inset-0 bg-black/60 backdrop-blur-sm"
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              onClick={() => {
+                if (!emptyingTrash) setEmptyTrashModalOpen(false);
+              }}
+            />
+            <motion.div
+              initial={{ opacity: 0, scale: 0.95 }}
+              animate={{ opacity: 1, scale: 1 }}
+              exit={{ opacity: 0, scale: 0.95 }}
+              className="w-full max-w-sm glass-card rounded-2xl p-6 border border-[var(--border)] shadow-2xl relative z-10 bg-[var(--bg-elev)] text-[var(--text)] flex flex-col gap-4"
+            >
+              <div className="flex items-center gap-3 text-[var(--text)]">
+                <AlertTriangle className="w-6 h-6 shrink-0" />
+                <h3 id="empty-trash-title" className="text-sm font-bold">
+                  Empty Trash Bin?
+                </h3>
+              </div>
+              <p className="text-xs text-[var(--text-dim)]">
+                All <strong className="text-[var(--text)]">{trashEntries.length}</strong>{" "}
+                {trashEntries.length === 1 ? "item" : "items"} in Trash and their password history
+                will be permanently erased. This action cannot be undone.
+              </p>
+              <div className="flex items-center justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  disabled={emptyingTrash}
+                  onClick={() => setEmptyTrashModalOpen(false)}
+                  className="px-3 py-1.5 rounded-xl text-xs font-medium text-[var(--text-dim)] hover:text-[var(--text)] transition cursor-pointer disabled:opacity-40"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={emptyingTrash}
+                  onClick={() => void handleEmptyTrash()}
+                  className="hb-btn hb-btn-danger px-4 py-1.5 text-xs font-medium cursor-pointer disabled:opacity-40"
+                >
+                  {emptyingTrash ? "Emptying…" : "Empty Permanently"}
                 </button>
               </div>
             </motion.div>

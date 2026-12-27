@@ -61,6 +61,8 @@ export function ExpandedCapsule({
         entry={entry}
         onClose={onClose}
         onToggleFavorite={onToggleFavorite}
+        onEdit={onEdit}
+        onDelete={onDelete}
       />
 
       {/* ── Fields ─────────────────────────────────────────────────────── */}
@@ -112,11 +114,7 @@ export function ExpandedCapsule({
       </div>
 
       {/* ── Footer ─────────────────────────────────────────────────────── */}
-      <CapsuleFooter
-        updatedAt={entry.updated_at}
-        onEdit={onEdit}
-        onDelete={onDelete}
-      />
+      <CapsuleFooter updatedAt={entry.updated_at} />
     </motion.div>
   );
 }

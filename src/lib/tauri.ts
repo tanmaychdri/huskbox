@@ -15,6 +15,18 @@ export interface EntryListItem {
   last_used_at?: string;
 }
 
+export interface TrashEntryItem {
+  id: string;
+  entry_type: "login" | "secure_note" | "card" | "identity";
+  title: string;
+  username?: string;
+  url_patterns: string[];
+  app_patterns: string[];
+  tags: string[];
+  favorite: boolean;
+  deleted_at: string;
+}
+
 export interface EntryDraft {
   id?: string;
   entry_type: "login" | "secure_note" | "card" | "identity";
@@ -169,6 +181,20 @@ export const entrySave = (draft: EntryDraft) =>
 
 export const entryDelete = (id: string) =>
   invoke<void>("entry_delete", { id });
+
+// ── Trash Bin ──────────────────────────────────────────────────────────────────
+
+export const entriesListTrash = () =>
+  invoke<TrashEntryItem[]>("entries_list_trash");
+
+export const entryRestore = (id: string) =>
+  invoke<void>("entry_restore", { id });
+
+export const entryDeletePermanent = (id: string) =>
+  invoke<void>("entry_delete_permanent", { id });
+
+export const entriesEmptyTrash = () =>
+  invoke<number>("entries_empty_trash");
 
 // ── CSV Import ─────────────────────────────────────────────────────────────────
 

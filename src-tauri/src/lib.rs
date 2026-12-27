@@ -88,6 +88,11 @@ pub fn run() {
             commands::entry_reveal,
             commands::entry_save,
             commands::entry_delete,
+            // Trash Bin
+            commands::entries_list_trash,
+            commands::entry_restore,
+            commands::entry_delete_permanent,
+            commands::entries_empty_trash,
             // Browser CSV Import / Export / Purge
             commands::vault_preview_csv,
             commands::vault_import_csv,

@@ -5,7 +5,7 @@ pub mod migrations;
 pub mod import;
 pub mod export;
 
-pub use model::{Entry, EntryType, EntryDraft, PasswordHistory, VaultMeta};
+pub use model::{Entry, EntryType, EntryDraft, PasswordHistory, TrashEntryItem, VaultMeta};
 pub use store::VaultStore;
 pub use import::{
     CsvImportPreview, CsvPreviewRow, ImportOptions, ImportSummary, import_csv_into_store,
