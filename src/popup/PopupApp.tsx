@@ -4,7 +4,8 @@ import { Check, X, Search, Lock, ArrowRight, ScanFace } from "lucide-react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { LetterAvatar } from "@/components/LetterAvatar";
-import { EntryListItem, vaultHasFaceId } from "@/lib/tauri";
+import { EntryListItem, vaultHasFaceId, settingsGetCustomTheme } from "@/lib/tauri";
+import { parseAndValidateTheme, applyCustomTheme } from "@/lib/theme";
 import { FaceScannerModal } from "@/components/FaceScannerModal";
 import { HuskLogo } from "@/components/HuskLogo";
 
@@ -29,6 +30,35 @@ export function PopupApp() {
   const [faceModalOpen, setFaceModalOpen] = useState(false);
   const [pendingFillEntry, setPendingFillEntry] = useState<EntryListItem | null>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
+
+  // Apply custom UI theme to the autofill popup window and track live changes
+  useEffect(() => {
+    let unlisten: (() => void) | undefined;
+    settingsGetCustomTheme()
+      .then((raw) => {
+        if (raw) {
+          applyCustomTheme(parseAndValidateTheme(raw));
+        }
+      })
+      .catch(() => {});
+
+    void listen<string | null>("huskbox://theme-changed", (event) => {
+      try {
+        if (event.payload) {
+          applyCustomTheme(parseAndValidateTheme(event.payload));
+        } else {
+          applyCustomTheme(null);
+        }
+      } catch {
+        // Ignore invalid theme event
+      }
+    }).then((fn) => {
+      unlisten = fn;
+    });
+    return () => {
+      unlisten?.();
+    };
+  }, []);
 
   // Load matches from vault
   const loadMatches = useCallback(async (query?: string) => {

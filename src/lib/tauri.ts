@@ -301,3 +301,12 @@ export const cryptoBenchmarkKdf = () =>
 export const settingsGet = () => invoke<AppSettings>("settings_get");
 export const settingsSet = (settings: AppSettings) =>
   invoke<void>("settings_set", { settings });
+
+export const settingsGetCustomTheme = () =>
+  invoke<string | null>("settings_get_custom_theme");
+
+export const settingsSetCustomTheme = (themeJson: string) =>
+  invoke<void>("settings_set_custom_theme", { themeJson });
+
+export const settingsClearCustomTheme = () =>
+  invoke<void>("settings_clear_custom_theme");

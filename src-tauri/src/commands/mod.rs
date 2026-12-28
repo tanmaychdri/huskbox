@@ -886,6 +886,31 @@ pub fn settings_set(
 }
 
 #[tauri::command]
+pub fn settings_get_custom_theme(state: State<AppState>) -> Option<String> {
+    crate::settings::load_custom_theme(&state.data_dir)
+}
+
+#[tauri::command]
+pub fn settings_set_custom_theme(
+    theme_json: String,
+    app: AppHandle,
+    state: State<AppState>,
+) -> Result<(), String> {
+    use tauri::Emitter;
+    crate::settings::save_custom_theme(&state.data_dir, &theme_json).map_err(|e| e.to_string())?;
+    let _ = app.emit("huskbox://theme-changed", Some(theme_json));
+    Ok(())
+}
+
+#[tauri::command]
+pub fn settings_clear_custom_theme(app: AppHandle, state: State<AppState>) -> Result<(), String> {
+    use tauri::Emitter;
+    crate::settings::clear_custom_theme(&state.data_dir).map_err(|e| e.to_string())?;
+    let _ = app.emit("huskbox://theme-changed", Option::<String>::None);
+    Ok(())
+}
+
+#[tauri::command]
 pub fn entry_get_full(id: String, state: State<AppState>) -> Result<crate::vault::model::Entry, String> {
     let uuid = id.parse::<Uuid>().map_err(|e| e.to_string())?;
     state.vault.entry_get_full(&uuid).map_err(|e| e.to_string())

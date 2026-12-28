@@ -194,6 +194,9 @@ pub fn run() {
             // Settings
             commands::settings_get,
             commands::settings_set,
+            commands::settings_get_custom_theme,
+            commands::settings_set_custom_theme,
+            commands::settings_clear_custom_theme,
             // Autofill engine
             autofill::autofill_get_context,
             autofill::autofill_get_matches,

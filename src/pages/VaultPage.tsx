@@ -9,19 +9,27 @@ import { motion, AnimatePresence } from "framer-motion";
 import {
   Star, Key, FileText, CreditCard, User, Search, Plus, LayoutGrid, Command,
   Activity, Dna, Settings, Lock, Eye, EyeOff, Copy, Check, Hash, RotateCcw,
-  Trash2, Edit3, Globe, AppWindow, Clock, Tag, Monitor,
+  Trash2, Edit3, Globe, AppWindow, Clock, Tag, Monitor, Palette, FileDown,
   AlertTriangle, ShieldCheck, Sun, Moon, ScanFace, RefreshCw, Download, Upload
 } from "lucide-react";
 import {
   entriesList, entryGetFull, entryReveal, entrySave, entryDelete,
   entriesListTrash, entryRestore, entryDeletePermanent, entriesEmptyTrash,
-  vaultHealthAudit, vaultLock, settingsGet, settingsSet, vaultSetPin, vaultRemovePin, vaultHasPin,
+  vaultHealthAudit, vaultLock, settingsGet, settingsSet,
+  settingsGetCustomTheme, settingsSetCustomTheme, settingsClearCustomTheme,
+  vaultSetPin, vaultRemovePin, vaultHasPin,
   vaultChangeMasterPassword, exclusionsList, exclusionAdd, exclusionRemove,
   vaultHasFaceId, vaultRemoveFaceId, vaultPurgeEntries, generatorGenerate,
   type EntryListItem, type TrashEntryItem, type Entry, type EntryDraft, type AppSettings,
   type GeneratorOptions, type HealthAuditReport, type ExclusionRule
 } from "@/lib/tauri";
 import { copyWithAutoClear } from "@/lib/clipboard";
+import {
+  parseAndValidateTheme,
+  applyCustomTheme,
+  downloadThemeTemplate,
+  type CustomTheme,
+} from "@/lib/theme";
 import { useVaultStore } from "@/stores/vault";
 import { LetterAvatar } from "@/components/LetterAvatar";
 import { EntryEditor } from "@/components/EntryEditor";
@@ -107,6 +115,9 @@ export function VaultPage() {
   const [exclusions, setExclusions] = useState<ExclusionRule[]>([]);
   const [newExclusionPattern, setNewExclusionPattern] = useState<string>("");
   const [newExclusionKind, setNewExclusionKind] = useState<"domain" | "app">("domain");
+
+  const [customTheme, setCustomTheme] = useState<CustomTheme | null>(null);
+  const [themeError, setThemeError] = useState<string | null>(null);
 
   const [hasFaceId, setHasFaceId] = useState<boolean>(false);
   const [faceModalMode, setFaceModalMode] = useState<"enroll" | "verify" | null>(null);
@@ -217,6 +228,15 @@ export function VaultPage() {
     vaultHasFaceId().then(setHasFaceId).catch(() => { });
     // Load autofill exclusions
     exclusionsList().then(setExclusions).catch(() => { });
+    // Load active custom UI theme metadata
+    settingsGetCustomTheme()
+      .then((raw) => {
+        if (raw) {
+          const parsed = parseAndValidateTheme(raw);
+          setCustomTheme(parsed);
+        }
+      })
+      .catch(() => { });
   }, [fetchEntries]);
 
   // Filter entries (legacy — used for sidebar counts)
@@ -412,6 +432,50 @@ export function VaultPage() {
       setExclusions((prev) => prev.filter((r) => r.id !== id));
     } catch {
       showToast({ title: "Failed to remove exclusion", type: "error" });
+    }
+  };
+
+  const handleImportThemeFile = async (file: File | undefined) => {
+    if (!file) return;
+    setThemeError(null);
+    try {
+      const raw = await file.text();
+      const validated = parseAndValidateTheme(raw);
+      await settingsSetCustomTheme(JSON.stringify(validated, null, 2));
+      applyCustomTheme(validated);
+      setCustomTheme(validated);
+      showToast({
+        title: `Applied custom theme: ${validated.name}`,
+        type: "success",
+      });
+    } catch (err: unknown) {
+      const msg =
+        typeof err === "string"
+          ? err
+          : err instanceof Error
+            ? err.message
+            : "Could not import theme file.";
+      setThemeError(msg);
+      showToast({ title: msg, type: "error" });
+    }
+  };
+
+  const handleResetCustomTheme = async () => {
+    setThemeError(null);
+    try {
+      await settingsClearCustomTheme();
+      applyCustomTheme(null);
+      setCustomTheme(null);
+      const resolved =
+        settings.theme === "auto"
+          ? window.matchMedia("(prefers-color-scheme: dark)").matches
+            ? "dark"
+            : "light"
+          : settings.theme;
+      document.documentElement.setAttribute("data-theme", resolved);
+      showToast({ title: "Reverted to built-in theme", type: "info" });
+    } catch {
+      showToast({ title: "Failed to reset theme", type: "error" });
     }
   };
 
@@ -1737,6 +1801,90 @@ export function VaultPage() {
                     <Monitor className="w-3.5 h-3.5" />
                     <span>Auto</span>
                   </button>
+                </div>
+              </div>
+
+              {/* Custom UI Theme File Importer */}
+              <div className="pt-3 border-t border-[var(--border)]/50 flex flex-col gap-3">
+                <div className="flex items-start justify-between gap-3">
+                  <div className="flex items-start gap-2.5">
+                    <div className="w-8 h-8 rounded-xl bg-[var(--accent)]/10 border border-[var(--accent)]/20 flex items-center justify-center shrink-0 text-[var(--accent)] mt-0.5">
+                      <Palette className="w-4 h-4" />
+                    </div>
+                    <div>
+                      <div className="text-xs font-semibold flex items-center gap-2 flex-wrap">
+                        <span>Custom UI Theme File</span>
+                        <span
+                          className={`px-2 py-0.5 rounded-full text-[10px] font-semibold ${
+                            customTheme
+                              ? "bg-[var(--accent)] text-[var(--accent-fg)]"
+                              : "bg-[var(--bg-hover)] text-[var(--text-dim)] border border-[var(--border)]"
+                          }`}
+                        >
+                          {customTheme ? customTheme.name : "Built-in"}
+                        </span>
+                      </div>
+                      <div className="text-[11px] text-[var(--text-dim)] mt-0.5 leading-relaxed">
+                        {customTheme
+                          ? `Active custom theme${customTheme.author ? ` by ${customTheme.author}` : ""}. Customize colors, fonts, buttons, radii, shadows, and blur.`
+                          : "Import a .json theme file to customize colors, fonts, buttons, cards, radii, shadows, and blur across the entire app."}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                {themeError && (
+                  <div
+                    role="alert"
+                    className="p-2.5 rounded-xl bg-[var(--bg)] border border-[var(--danger)]/40 text-[11px] text-[var(--danger)] flex items-start gap-2"
+                  >
+                    <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                    <span>{themeError}</span>
+                  </div>
+                )}
+
+                <div className="flex items-center flex-wrap gap-2 pl-10">
+                  <label className="hb-btn hb-btn-primary px-3 py-1.5 text-xs font-medium flex items-center gap-1.5 cursor-pointer">
+                    <Download className="w-3.5 h-3.5" />
+                    <span>Import Theme (.json)</span>
+                    <input
+                      type="file"
+                      accept=".json,application/json"
+                      className="hidden"
+                      aria-label="Import custom UI theme JSON file"
+                      onChange={(e) => {
+                        const file = e.target.files?.[0];
+                        e.target.value = "";
+                        void handleImportThemeFile(file);
+                      }}
+                    />
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      downloadThemeTemplate(
+                        settings.theme === "light" ? "light" : "dark"
+                      );
+                      showToast({
+                        title: "Starter theme template downloaded",
+                        type: "info",
+                      });
+                    }}
+                    className="hb-btn hb-btn-secondary px-3 py-1.5 text-xs font-medium flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <FileDown className="w-3.5 h-3.5" />
+                    <span>Download Template</span>
+                  </button>
+                  {customTheme && (
+                    <button
+                      type="button"
+                      onClick={() => void handleResetCustomTheme()}
+                      className="hb-btn hb-btn-danger px-3 py-1.5 text-xs font-medium flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" />
+                      <span>Reset Theme</span>
+                    </button>
+                  )}
                 </div>
               </div>
             </div>

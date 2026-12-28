@@ -74,6 +74,73 @@ pub fn atomic_write(path: &std::path::Path, bytes: &[u8]) -> Result<(), AppError
     Ok(())
 }
 
+/// Maximum size allowed for a custom UI theme JSON file (64 KB).
+const MAX_THEME_BYTES: usize = 64 * 1024;
+const CUSTOM_THEME_FILENAME: &str = "custom_theme.json";
+
+/// Load the user's persisted custom UI theme JSON (if any).
+pub fn load_custom_theme(data_dir: &std::path::Path) -> Option<String> {
+    let path = data_dir.join(CUSTOM_THEME_FILENAME);
+    let content = std::fs::read_to_string(path).ok()?;
+    if content.len() > MAX_THEME_BYTES {
+        return None;
+    }
+    serde_json::from_str::<serde_json::Value>(&content).ok()?;
+    Some(content)
+}
+
+/// Validate and atomically persist a custom UI theme JSON file.
+pub fn save_custom_theme(data_dir: &std::path::Path, theme_json: &str) -> Result<(), AppError> {
+    if theme_json.len() > MAX_THEME_BYTES {
+        return Err(AppError::Other(
+            "Theme file is too large (maximum 64 KB).".to_string(),
+        ));
+    }
+    let parsed: serde_json::Value = serde_json::from_str(theme_json)
+        .map_err(|e| AppError::Other(format!("Invalid theme JSON: {e}")))?;
+    if !parsed.is_object() {
+        return Err(AppError::Other(
+            "Theme file must contain a JSON object.".to_string(),
+        ));
+    }
+    let pretty = serde_json::to_string_pretty(&parsed)?;
+    atomic_write(&data_dir.join(CUSTOM_THEME_FILENAME), pretty.as_bytes())
+}
+
+/// Remove the user's custom UI theme file and revert to built-in themes.
+pub fn clear_custom_theme(data_dir: &std::path::Path) -> Result<(), AppError> {
+    let path = data_dir.join(CUSTOM_THEME_FILENAME);
+    if path.exists() {
+        std::fs::remove_file(path)?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_custom_theme_save_load_clear() {
+        let dir = std::env::temp_dir().join(format!("huskbox_theme_test_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        assert!(load_custom_theme(&dir).is_none());
+        assert!(save_custom_theme(&dir, "not-json").is_err());
+        assert!(save_custom_theme(&dir, "[]").is_err());
+
+        let sample = r##"{"name":"Indigo","base":"dark","colors":{"accent":"#6C8CFF"}}"##;
+        save_custom_theme(&dir, sample).unwrap();
+        let loaded = load_custom_theme(&dir).unwrap();
+        assert!(loaded.contains("Indigo"));
+
+        clear_custom_theme(&dir).unwrap();
+        assert!(load_custom_theme(&dir).is_none());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
 /// Apply screen-capture protection to HuskBox windows using Tauri's native
 /// Windows `SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)` wrapper.
 /// Skips the hidden `popup` window to avoid Windows rendering a blank framed window

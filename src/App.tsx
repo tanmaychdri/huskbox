@@ -1,7 +1,14 @@
 import { useEffect, useCallback } from "react";
 import { Routes, Route, Navigate, useNavigate } from "react-router-dom";
 import { listen } from "@tauri-apps/api/event";
-import { vaultExists, vaultLock, authCheckHelloAvailable, settingsGet } from "@/lib/tauri";
+import {
+  vaultExists,
+  vaultLock,
+  authCheckHelloAvailable,
+  settingsGet,
+  settingsGetCustomTheme,
+} from "@/lib/tauri";
+import { parseAndValidateTheme, applyCustomTheme } from "@/lib/theme";
 import { useVaultStore } from "@/stores/vault";
 import { TitleBar } from "@/components/TitleBar";
 import { ToastProvider } from "@/components/Toast";
@@ -42,6 +49,16 @@ export default function App() {
         setSettings(savedSettings);
         applyResolvedTheme(savedSettings.theme);
 
+        // Apply persisted custom UI theme (if any) right on boot
+        try {
+          const rawTheme = await settingsGetCustomTheme();
+          if (rawTheme) {
+            applyCustomTheme(parseAndValidateTheme(rawTheme));
+          }
+        } catch (themeErr) {
+          console.warn("Could not apply custom theme:", themeErr);
+        }
+
         if (!exists) {
           setStatus("no-vault");
           navigate("/onboarding");
@@ -61,19 +78,35 @@ export default function App() {
     }
   }, [status, navigate, setStatus, setSettings, setHelloAvailable]);
 
-  // Listen for system tray "Lock Vault" event from Rust
+  // Listen for system tray "Lock Vault" and live custom theme changes from Rust
   useEffect(() => {
-    let unlisten: (() => void) | undefined;
+    let unlistenLock: (() => void) | undefined;
+    let unlistenTheme: (() => void) | undefined;
     void listen("huskbox://locked", () => {
       lock();
       navigate("/unlock");
     }).then((fn) => {
-      unlisten = fn;
+      unlistenLock = fn;
+    });
+    void listen<string | null>("huskbox://theme-changed", (event) => {
+      try {
+        if (event.payload) {
+          applyCustomTheme(parseAndValidateTheme(event.payload));
+        } else {
+          applyCustomTheme(null);
+          applyResolvedTheme(settings?.theme ?? "dark");
+        }
+      } catch (err) {
+        console.warn("Ignoring invalid theme update event:", err);
+      }
+    }).then((fn) => {
+      unlistenTheme = fn;
     });
     return () => {
-      unlisten?.();
+      unlistenLock?.();
+      unlistenTheme?.();
     };
-  }, [lock, navigate]);
+  }, [lock, navigate, settings?.theme]);
 
   // Track OS color scheme when theme is set to "auto"
   useEffect(() => {
