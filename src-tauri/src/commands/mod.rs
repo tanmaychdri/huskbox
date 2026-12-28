@@ -876,6 +876,11 @@ pub fn settings_set(
 
     crate::settings::apply_capture_protection(&app, settings.capture_protection);
 
+    {
+        use tauri::Emitter;
+        let _ = app.emit("huskbox://settings-changed", settings.theme.clone());
+    }
+
     if settings.start_with_windows != prev.start_with_windows {
         if let Err(err) = crate::settings::apply_start_with_windows(settings.start_with_windows) {
             tracing::warn!(error = %err, "Failed to update Windows startup setting");

@@ -202,6 +202,7 @@ pub fn run() {
             autofill::autofill_get_matches,
             autofill::autofill_fill,
             autofill::autofill_dismiss,
+            autofill::autofill_resize,
         ])
         .run(tauri::generate_context!())
         .expect("error while running HuskBox");

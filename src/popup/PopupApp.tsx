@@ -4,7 +4,12 @@ import { Check, X, Search, Lock, ArrowRight, ScanFace } from "lucide-react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { LetterAvatar } from "@/components/LetterAvatar";
-import { EntryListItem, vaultHasFaceId, settingsGetCustomTheme } from "@/lib/tauri";
+import {
+  EntryListItem,
+  vaultHasFaceId,
+  settingsGet,
+  settingsGetCustomTheme,
+} from "@/lib/tauri";
 import { parseAndValidateTheme, applyCustomTheme } from "@/lib/theme";
 import { FaceScannerModal } from "@/components/FaceScannerModal";
 import { HuskLogo } from "@/components/HuskLogo";
@@ -18,6 +23,21 @@ interface AutofillContext {
   timestamp_ms: number;
 }
 
+function resolveBaseTheme(theme: "dark" | "light" | "auto"): "dark" | "light" {
+  if (theme === "auto") {
+    return window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+  }
+  return theme;
+}
+
+function formatTargetLabel(context: AutofillContext | null): string {
+  const raw = context?.domain_hint?.trim() || context?.process_name?.replace(/\.exe$/i, "").trim();
+  if (!raw || raw === "app") return "Autofill";
+  // Keep domains lowercase (e.g. github.com); title-case bare app/service names
+  if (raw.includes(".")) return raw.toLowerCase();
+  return raw.charAt(0).toUpperCase() + raw.slice(1);
+}
+
 export function PopupApp() {
   const [context, setContext] = useState<AutofillContext | null>(null);
   const [matches, setMatches] = useState<EntryListItem[]>([]);
@@ -29,36 +49,113 @@ export function PopupApp() {
   const [hasFaceId, setHasFaceId] = useState(false);
   const [faceModalOpen, setFaceModalOpen] = useState(false);
   const [pendingFillEntry, setPendingFillEntry] = useState<EntryListItem | null>(null);
-  const searchInputRef = useRef<HTMLInputElement>(null);
 
-  // Apply custom UI theme to the autofill popup window and track live changes
+  const searchInputRef = useRef<HTMLInputElement>(null);
+  const itemRefs = useRef<Array<HTMLDivElement | null>>([]);
+  const lastHeightRef = useRef<number>(0);
+  const baseThemeRef = useRef<"dark" | "light" | "auto">("dark");
+  const hasCustomThemeRef = useRef<boolean>(false);
+
+  // Sync built-in theme (dark / light / auto) and custom UI theme
+  const syncTheme = useCallback(async () => {
+    try {
+      const saved = await settingsGet();
+      baseThemeRef.current = saved.theme;
+      document.documentElement.setAttribute("data-theme", resolveBaseTheme(saved.theme));
+    } catch {
+      // Keep current theme if settings unavailable
+    }
+
+    try {
+      const raw = await settingsGetCustomTheme();
+      if (raw) {
+        hasCustomThemeRef.current = true;
+        applyCustomTheme(parseAndValidateTheme(raw));
+      } else {
+        hasCustomThemeRef.current = false;
+        applyCustomTheme(null);
+        document.documentElement.setAttribute(
+          "data-theme",
+          resolveBaseTheme(baseThemeRef.current)
+        );
+      }
+    } catch {
+      hasCustomThemeRef.current = false;
+    }
+  }, []);
+
   useEffect(() => {
-    let unlisten: (() => void) | undefined;
-    settingsGetCustomTheme()
-      .then((raw) => {
-        if (raw) {
-          applyCustomTheme(parseAndValidateTheme(raw));
-        }
-      })
-      .catch(() => {});
+    document.documentElement.style.background = "transparent";
+    document.body.style.background = "transparent";
+    void syncTheme();
+
+    let unlistenCustom: (() => void) | undefined;
+    let unlistenSettings: (() => void) | undefined;
 
     void listen<string | null>("huskbox://theme-changed", (event) => {
       try {
         if (event.payload) {
+          hasCustomThemeRef.current = true;
           applyCustomTheme(parseAndValidateTheme(event.payload));
         } else {
+          hasCustomThemeRef.current = false;
           applyCustomTheme(null);
+          document.documentElement.setAttribute(
+            "data-theme",
+            resolveBaseTheme(baseThemeRef.current)
+          );
         }
       } catch {
         // Ignore invalid theme event
       }
     }).then((fn) => {
-      unlisten = fn;
+      unlistenCustom = fn;
     });
+
+    void listen<"dark" | "light" | "auto">("huskbox://settings-changed", (event) => {
+      baseThemeRef.current = event.payload;
+      if (!hasCustomThemeRef.current) {
+        document.documentElement.setAttribute("data-theme", resolveBaseTheme(event.payload));
+      }
+    }).then((fn) => {
+      unlistenSettings = fn;
+    });
+
     return () => {
-      unlisten?.();
+      unlistenCustom?.();
+      unlistenSettings?.();
     };
-  }, []);
+  }, [syncTheme]);
+
+  // Dynamically fit the frameless popup height to its content (no dead empty space)
+  useEffect(() => {
+    let targetHeight: number;
+    if (faceModalOpen) {
+      targetHeight = 368;
+    } else if (filledTitle) {
+      targetHeight = 164;
+    } else if (locked) {
+      targetHeight = hasFaceId ? 236 : 192;
+    } else if (matches.length === 0) {
+      targetHeight = 214;
+    } else {
+      const visibleRows = Math.min(matches.length, 4);
+      targetHeight = Math.min(358, 128 + visibleRows * 54);
+    }
+
+    if (lastHeightRef.current !== targetHeight) {
+      lastHeightRef.current = targetHeight;
+      void invoke("autofill_resize", { height: targetHeight }).catch(() => {});
+    }
+  }, [faceModalOpen, filledTitle, locked, hasFaceId, matches.length]);
+
+  // Keep keyboard-selected row visible inside the scrollable list
+  useEffect(() => {
+    const el = itemRefs.current[selectedIdx];
+    if (el) {
+      el.scrollIntoView({ block: "nearest" });
+    }
+  }, [selectedIdx]);
 
   // Load matches from vault
   const loadMatches = useCallback(async (query?: string) => {
@@ -78,7 +175,7 @@ export function PopupApp() {
     }
   }, []);
 
-  // Initial context load
+  // Initial context load and live detector events
   useEffect(() => {
     async function init() {
       try {
@@ -92,31 +189,32 @@ export function PopupApp() {
       await loadMatches();
       vaultHasFaceId().then(setHasFaceId).catch(() => setHasFaceId(false));
     }
-    init();
+    void init();
 
-    // Listen to background detector events
-    const unlisten = listen<AutofillContext>("autofill-context", (event) => {
+    let unlistenCtx: (() => void) | undefined;
+    void listen<AutofillContext>("autofill-context", (event) => {
       setContext(event.payload);
       setSearchQuery("");
       setFilledTitle(null);
-      loadMatches();
+      setFaceModalOpen(false);
+      setPendingFillEntry(null);
+      void syncTheme();
+      void loadMatches();
       vaultHasFaceId().then(setHasFaceId).catch(() => setHasFaceId(false));
+    }).then((fn) => {
+      unlistenCtx = fn;
     });
 
     return () => {
-      unlisten.then((f) => f());
+      unlistenCtx?.();
     };
-  }, [loadMatches]);
+  }, [loadMatches, syncTheme]);
 
-  // Handle live search
+  // Live debounced search
   useEffect(() => {
     const timer = setTimeout(() => {
-      if (searchQuery.trim()) {
-        loadMatches(searchQuery);
-      } else {
-        loadMatches();
-      }
-    }, 150);
+      void loadMatches(searchQuery.trim() || undefined);
+    }, 120);
     return () => clearTimeout(timer);
   }, [searchQuery, loadMatches]);
 
@@ -143,7 +241,7 @@ export function PopupApp() {
         setTimeout(() => {
           setFilling(false);
           setFilledTitle(null);
-        }, 1200);
+        }, 900);
       } catch (err) {
         console.error("Fill failed:", err);
         setFilling(false);
@@ -155,13 +253,19 @@ export function PopupApp() {
   // Keyboard navigation (Arrow keys, Enter, Escape)
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
+      if (faceModalOpen) return;
+
       if (e.key === "Escape") {
         e.preventDefault();
-        handleDismiss();
+        if (searchQuery) {
+          setSearchQuery("");
+        } else {
+          void handleDismiss();
+        }
         return;
       }
 
-      if (matches.length > 0) {
+      if (matches.length > 0 && !locked && !filledTitle) {
         if (e.key === "ArrowDown") {
           e.preventDefault();
           setSelectedIdx((i) => (i + 1) % matches.length);
@@ -170,8 +274,9 @@ export function PopupApp() {
           setSelectedIdx((i) => (i - 1 + matches.length) % matches.length);
         } else if (e.key === "Enter" && !e.shiftKey) {
           e.preventDefault();
-          if (matches[selectedIdx]) {
-            handleFill(matches[selectedIdx]);
+          const entry = matches[selectedIdx];
+          if (entry) {
+            void handleFill(entry);
           }
         }
       }
@@ -179,183 +284,231 @@ export function PopupApp() {
 
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [matches, selectedIdx, handleDismiss, handleFill]);
+  }, [matches, selectedIdx, locked, filledTitle, faceModalOpen, searchQuery, handleDismiss, handleFill]);
 
-  const targetLabel = context?.domain_hint
-    ? context.domain_hint.toUpperCase()
-    : context?.process_name
-      ? context.process_name.replace(".exe", "")
-      : "Login Form";
+  const targetLabel = formatTargetLabel(context);
 
   return (
-    <motion.div
-      initial={{ opacity: 0, scale: 0.96 }}
-      animate={{ opacity: 1, scale: 1 }}
-      className="w-full h-full min-h-[220px] p-3 rounded-2xl glass-card border border-[var(--border)] shadow-2xl flex flex-col justify-between bg-[var(--bg-elev)] text-[var(--text)] select-none overflow-hidden"
-    >
-      {/* Header */}
-      <div className="flex items-center justify-between pb-2 border-b border-[var(--border)]/60">
-        <div className="flex items-center gap-2 overflow-hidden">
-          <HuskLogo size={14} color="var(--text)" tight />
-          <span className="text-xs font-bold text-[var(--text)] truncate leading-none">
-            {targetLabel}
-          </span>
-        </div>
-        <div className="flex items-center gap-2">
-          <span className="text-[10px] text-[var(--text-dim)] font-mono">
-            Ctrl+Alt+K
-          </span>
+    <div className="w-full h-full p-2 bg-transparent select-none">
+      <motion.div
+        initial={{ opacity: 0, y: -4, scale: 0.98 }}
+        animate={{ opacity: 1, y: 0, scale: 1 }}
+        transition={{ duration: 0.14, ease: "easeOut" }}
+        className="w-full h-full glass-card flex flex-col overflow-hidden text-[var(--text)]"
+      >
+        {/* Header */}
+        <div className="flex items-center justify-between gap-2 px-3 py-2 border-b border-[var(--border)] shrink-0">
+          <div className="flex items-center gap-2 min-w-0">
+            <HuskLogo size={14} color="var(--text)" tight />
+            <span className="text-xs font-semibold text-[var(--text)] truncate leading-none">
+              {targetLabel}
+            </span>
+            {!locked && !filledTitle && matches.length > 0 && (
+              <span className="text-[10px] font-medium px-1.5 py-0.5 rounded-full bg-[var(--bg-hover)] text-[var(--text-dim)] shrink-0 leading-none">
+                {matches.length}
+              </span>
+            )}
+          </div>
           <button
             type="button"
-            onClick={handleDismiss}
-            className="w-5 h-5 rounded flex items-center justify-center text-[var(--text-dim)] hover:text-[var(--text)] hover:bg-[var(--bg-hover)] transition cursor-pointer"
-            aria-label="Dismiss"
+            onClick={() => void handleDismiss()}
+            className="w-6 h-6 rounded-md flex items-center justify-center text-[var(--text-dim)] hover:text-[var(--text)] hover:bg-[var(--bg-hover)] transition cursor-pointer shrink-0"
+            aria-label="Close autofill popup"
           >
-            <X size={12} />
+            <X size={13} />
           </button>
         </div>
-      </div>
 
-      {/* Main Content */}
-      <div className="flex-1 flex flex-col justify-center my-1.5 min-h-0 overflow-hidden">
-        <AnimatePresence mode="wait">
-          {filledTitle ? (
-            <motion.div
-              key="filled"
-              initial={{ opacity: 0, scale: 0.9 }}
-              animate={{ opacity: 1, scale: 1 }}
-              exit={{ opacity: 0 }}
-              className="flex flex-col items-center justify-center py-4 gap-1 text-[var(--text)]"
-            >
-              <div className="w-8 h-8 rounded-full bg-[var(--bg-hover)] border border-[var(--border)] flex items-center justify-center">
-                <Check className="w-4 h-4" />
-              </div>
-              <span className="text-xs font-semibold">Filled into {targetLabel}</span>
-            </motion.div>
-          ) : locked ? (
-            <motion.div
-              key="locked"
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              className="flex flex-col items-center justify-center py-3 gap-2 text-center"
-            >
-              <div className="w-8 h-8 rounded-full bg-[var(--accent)]/15 border border-[var(--accent)]/30 flex items-center justify-center text-[var(--accent)]">
-                <Lock className="w-4 h-4" />
-              </div>
-              <div>
-                <div className="text-xs font-semibold text-[var(--text)]">Vault is Locked</div>
-                <div className="text-[10px] text-[var(--text-dim)] mt-0.5">
-                  {hasFaceId ? "Glance at webcam to quick-unlock & fill" : "Unlock HuskBox main app to autofill"}
-                </div>
-              </div>
-              {hasFaceId && (
+        {/* Always-accessible search input when unlocked */}
+        {!locked && !filledTitle && (
+          <div className="px-2.5 pt-2 pb-1.5 shrink-0">
+            <div className="relative flex items-center">
+              <Search
+                size={13}
+                className="absolute left-2.5 text-[var(--text-dim)] pointer-events-none"
+              />
+              <input
+                ref={searchInputRef}
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Search logins…"
+                style={{
+                  paddingLeft: "30px",
+                  paddingRight: searchQuery ? "28px" : "10px",
+                  outline: "none",
+                  boxShadow: "none",
+                }}
+                className="w-full h-8 rounded-lg bg-[var(--bg)] border border-[var(--border)] text-xs text-[var(--text)] placeholder:text-[var(--text-dim)] focus:border-[var(--accent)] transition-colors"
+              />
+              {searchQuery && (
                 <button
                   type="button"
                   onClick={() => {
-                    setPendingFillEntry(null);
-                    setFaceModalOpen(true);
+                    setSearchQuery("");
+                    searchInputRef.current?.focus();
                   }}
-                  className="mt-1 px-3.5 py-1.5 rounded-xl text-xs font-semibold bg-[var(--accent)] text-[var(--accent-fg)] hover:opacity-90 active:scale-95 transition flex items-center gap-1.5 shadow-md cursor-pointer"
+                  className="absolute right-1.5 w-5 h-5 rounded flex items-center justify-center text-[var(--text-dim)] hover:text-[var(--text)] hover:bg-[var(--bg-hover)] cursor-pointer"
+                  aria-label="Clear search"
                 >
-                  <ScanFace className="w-3.5 h-3.5" />
-                  <span>Unlock with Face ID</span>
+                  <X size={11} />
                 </button>
               )}
-            </motion.div>
-          ) : matches.length > 0 ? (
-            <motion.div
-              key="list"
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              className="flex flex-col gap-1 overflow-y-auto max-h-[140px] pr-0.5"
-            >
-              {matches.slice(0, 3).map((item, idx) => (
-                <div
-                  key={item.id}
-                  onClick={() => handleFill(item)}
-                  className={`flex items-center justify-between p-1.5 px-2 rounded-xl cursor-pointer transition ${selectedIdx === idx
-                      ? "bg-[var(--accent)]/15 border border-[var(--accent)]/30"
-                      : "hover:bg-[var(--bg-hover)] border border-transparent"
-                    }`}
-                >
-                  <div className="flex items-center gap-2 overflow-hidden">
-                    <LetterAvatar
-                      title={item.title}
-                      urls={item.url_patterns}
-                      apps={item.app_patterns}
-                      tags={item.tags}
-                      size="sm"
-                    />
-                    <div className="truncate">
-                      <div className="text-xs font-semibold text-[var(--text)] truncate">
-                        {item.title}
-                      </div>
-                      <div className="text-[10px] text-[var(--text-dim)] truncate">
-                        {item.username || "No username"}
-                      </div>
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-1 shrink-0">
-                    {hasFaceId && (
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          setPendingFillEntry(item);
-                          setFaceModalOpen(true);
-                        }}
-                        title="Verify Face & Fill"
-                        className="p-1 rounded-lg text-[var(--text-dim)] hover:text-[var(--accent)] hover:bg-[var(--accent)]/10 transition cursor-pointer"
-                      >
-                        <ScanFace className="w-3.5 h-3.5" />
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        handleFill(item);
-                      }}
-                      className="px-2.5 py-1 rounded-lg text-[10px] font-semibold bg-[var(--accent)] text-[var(--accent-fg)] hover:opacity-90 active:scale-95 transition flex items-center gap-1 shadow-sm shrink-0 cursor-pointer"
-                    >
-                      <span>Fill</span>
-                      <ArrowRight size={10} />
-                    </button>
+            </div>
+          </div>
+        )}
+
+        {/* Main Content */}
+        <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
+          <AnimatePresence mode="wait">
+            {filledTitle ? (
+              <motion.div
+                key="filled"
+                initial={{ opacity: 0, scale: 0.94 }}
+                animate={{ opacity: 1, scale: 1 }}
+                exit={{ opacity: 0 }}
+                className="flex-1 flex flex-col items-center justify-center gap-2 px-4 py-3 text-center"
+              >
+                <div className="w-9 h-9 rounded-full bg-[var(--bg-hover)] border border-[var(--border)] flex items-center justify-center text-[var(--success)]">
+                  <Check className="w-4 h-4" />
+                </div>
+                <div className="text-xs font-semibold text-[var(--text)] truncate max-w-full">
+                  Filled {filledTitle}
+                </div>
+              </motion.div>
+            ) : locked ? (
+              <motion.div
+                key="locked"
+                initial={{ opacity: 0 }}
+                animate={{ opacity: 1 }}
+                className="flex-1 flex flex-col items-center justify-center gap-2 px-4 py-3 text-center"
+              >
+                <div className="w-9 h-9 rounded-full bg-[var(--bg-hover)] border border-[var(--border)] flex items-center justify-center text-[var(--accent)]">
+                  <Lock className="w-4 h-4" />
+                </div>
+                <div>
+                  <div className="text-xs font-semibold text-[var(--text)]">Vault is locked</div>
+                  <div className="text-[11px] text-[var(--text-dim)] mt-0.5">
+                    {hasFaceId
+                      ? "Use Face ID to quick-unlock and autofill"
+                      : "Unlock HuskBox to autofill passwords"}
                   </div>
                 </div>
-              ))}
-            </motion.div>
-          ) : (
-            <motion.div
-              key="empty"
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              className="flex flex-col items-center justify-center py-2 gap-2"
-            >
-              <div className="text-[11px] text-[var(--text-dim)] text-center">
-                No saved login found for {targetLabel}
-              </div>
-              <div className="relative w-full">
-                <Search size={12} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-[var(--text-dim)] pointer-events-none" />
-                <input
-                  ref={searchInputRef}
-                  type="text"
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="Search"
-                  className="w-full pl-8 pr-3 py-1 rounded-lg bg-[var(--bg)] border border-[var(--border)] text-xs text-[var(--text)] placeholder-[var(--text-dim)] focus:outline-none focus:border-[var(--accent)]"
-                />
-              </div>
-            </motion.div>
-          )}
-        </AnimatePresence>
-      </div>
+                {hasFaceId && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPendingFillEntry(null);
+                      setFaceModalOpen(true);
+                    }}
+                    className="hb-btn hb-btn-primary !px-3.5 !py-1.5 !text-xs mt-1"
+                  >
+                    <ScanFace className="w-3.5 h-3.5" />
+                    <span>Unlock with Face ID</span>
+                  </button>
+                )}
+              </motion.div>
+            ) : matches.length > 0 ? (
+              <motion.div
+                key="list"
+                initial={{ opacity: 0 }}
+                animate={{ opacity: 1 }}
+                className="flex-1 min-h-0 overflow-y-auto px-2 py-1 flex flex-col gap-1"
+              >
+                {matches.map((item, idx) => {
+                  const isSelected = selectedIdx === idx;
+                  return (
+                    <div
+                      key={item.id}
+                      ref={(el) => {
+                        itemRefs.current[idx] = el;
+                      }}
+                      onMouseEnter={() => setSelectedIdx(idx)}
+                      onClick={() => void handleFill(item)}
+                      className={`h-[48px] shrink-0 flex items-center justify-between gap-2 px-2 rounded-xl cursor-pointer transition border ${
+                        isSelected
+                          ? "bg-[var(--bg-hover)] border-[var(--border)]"
+                          : "border-transparent hover:bg-[var(--bg-hover)]"
+                      }`}
+                    >
+                      <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                        <LetterAvatar
+                          title={item.title}
+                          urls={item.url_patterns}
+                          apps={item.app_patterns}
+                          tags={item.tags}
+                          size="sm"
+                        />
+                        <div className="min-w-0 flex-1">
+                          <div className="text-[13px] font-semibold text-[var(--text)] leading-tight truncate">
+                            {item.title}
+                          </div>
+                          <div className="text-[11px] text-[var(--text-dim)] leading-tight truncate mt-0.5">
+                            {item.username || "No username"}
+                          </div>
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-1 shrink-0">
+                        {hasFaceId && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setPendingFillEntry(item);
+                              setFaceModalOpen(true);
+                            }}
+                            title="Verify Face & Fill"
+                            className="w-7 h-7 rounded-lg flex items-center justify-center text-[var(--text-dim)] hover:text-[var(--text)] hover:bg-[var(--bg)] transition cursor-pointer"
+                          >
+                            <ScanFace className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void handleFill(item);
+                          }}
+                          className={`hb-btn !px-2.5 !py-1 !text-[11px] !gap-1 shrink-0 ${
+                            isSelected ? "hb-btn-primary" : "hb-btn-secondary"
+                          }`}
+                        >
+                          <span>Fill</span>
+                          <ArrowRight size={10} />
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </motion.div>
+            ) : (
+              <motion.div
+                key="empty"
+                initial={{ opacity: 0 }}
+                animate={{ opacity: 1 }}
+                className="flex-1 flex flex-col items-center justify-center px-4 py-3 text-center"
+              >
+                <div className="text-xs font-medium text-[var(--text)]">
+                  {searchQuery.trim()
+                    ? `No matches for "${searchQuery.trim()}"`
+                    : `No saved login for ${targetLabel}`}
+                </div>
+                <div className="text-[11px] text-[var(--text-dim)] mt-1">
+                  Try searching by site name or email above.
+                </div>
+              </motion.div>
+            )}
+          </AnimatePresence>
+        </div>
 
-      {/* Footer navigation cues */}
-      <div className="pt-1.5 border-t border-[var(--border)]/40 flex justify-between text-[9px] text-[var(--text-dim)]">
-        <span>↑↓ Navigate · Enter Fill</span>
-        <span>Esc Close</span>
-      </div>
+        {/* Footer */}
+        <div className="px-3 py-1.5 border-t border-[var(--border)] flex items-center justify-between text-[10px] text-[var(--text-dim)] shrink-0">
+          <span>↑↓ Move · Enter Fill · Esc Close</span>
+          <span className="font-mono text-[9px] px-1.5 py-0.5 rounded bg-[var(--bg-hover)] text-[var(--text-dim)]">
+            Ctrl+Alt+K
+          </span>
+        </div>
+      </motion.div>
 
       {/* Face ID Biometric Autofill / Quick Unlock Modal */}
       <FaceScannerModal
@@ -365,7 +518,7 @@ export function PopupApp() {
         title={pendingFillEntry ? "Face ID Autofill" : "Face ID Quick Unlock"}
         description={
           pendingFillEntry
-            ? `Glance at camera to authorize autofill into ${targetLabel}`
+            ? `Glance at camera to fill into ${targetLabel}`
             : "Glance at camera to unlock vault."
         }
         onClose={() => {
@@ -378,12 +531,12 @@ export function PopupApp() {
           if (pendingFillEntry) {
             const entryToFill = pendingFillEntry;
             setPendingFillEntry(null);
-            handleFill(entryToFill);
+            void handleFill(entryToFill);
           } else {
-            loadMatches();
+            void loadMatches();
           }
         }}
       />
-    </motion.div>
+    </div>
   );
 }

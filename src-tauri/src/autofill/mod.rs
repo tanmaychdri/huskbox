@@ -25,34 +25,25 @@ pub fn autofill_get_matches(
     state: State<AppState>,
     detector: State<Arc<DetectorState>>,
 ) -> Result<Vec<EntryListItem>, String> {
-    // If a query is provided, search with it
-    if let Some(ref q) = query {
-        if !q.is_empty() {
-            return state.vault.entries_list(Some(q)).map_err(|e| e.to_string());
-        }
-    }
-
-    // Otherwise, score matches across app_patterns, url_patterns, title, and username
-    let (proc_name, hint) = detector
+    let (proc_name, hint, window_title) = detector
         .current_context
         .lock()
         .ok()
         .and_then(|c| {
-            c.as_ref()
-                .map(|ctx| (ctx.process_name.clone(), ctx.domain_hint.clone()))
+            c.as_ref().map(|ctx| {
+                (
+                    ctx.process_name.clone(),
+                    ctx.domain_hint.clone(),
+                    ctx.window_title.clone(),
+                )
+            })
         })
         .unwrap_or_default();
 
-    if !proc_name.is_empty() || !hint.is_empty() {
-        if let Ok(matches) = state.vault.entries_match_autofill(&proc_name, &hint) {
-            if !matches.is_empty() {
-                return Ok(matches);
-            }
-        }
-    }
-
-    // Fall back to all entries
-    state.vault.entries_list(None).map_err(|e| e.to_string())
+    state
+        .vault
+        .entries_match_autofill_ranked(&proc_name, &hint, &window_title, query.as_deref())
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -95,6 +86,15 @@ pub fn autofill_fill(
 pub fn autofill_dismiss(app: AppHandle) -> Result<(), String> {
     if let Some(popup) = app.get_webview_window("popup") {
         let _ = popup.hide();
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn autofill_resize(height: f64, app: AppHandle) -> Result<(), String> {
+    let clamped = height.clamp(120.0, 420.0);
+    if let Some(popup) = app.get_webview_window("popup") {
+        let _ = popup.set_size(tauri::LogicalSize::new(360.0, clamped));
     }
     Ok(())
 }

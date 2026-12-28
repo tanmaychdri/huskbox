@@ -593,53 +593,153 @@ impl VaultStore {
         process_name: &str,
         domain_hint: &str,
     ) -> Result<Vec<EntryListItem>, AppError> {
-        let all = self.entries_list(None)?;
-        let proc_lower = process_name.trim().to_ascii_lowercase();
-        let hint_lower = domain_hint.trim().to_ascii_lowercase();
+        self.entries_match_autofill_ranked(process_name, domain_hint, "", None)
+    }
 
-        if proc_lower.is_empty() && hint_lower.is_empty() {
-            return Ok(all);
+    /// Rank active login entries by autofill relevance (exact URL host > base domain >
+    /// native app > title/keywords > username), breaking ties by favorite, most recently
+    /// used, most recently updated, and title.
+    pub fn entries_match_autofill_ranked(
+        &self,
+        process_name: &str,
+        domain_hint: &str,
+        window_title: &str,
+        query: Option<&str>,
+    ) -> Result<Vec<EntryListItem>, AppError> {
+        let logins: Vec<EntryListItem> = self
+            .entries_list(None)?
+            .into_iter()
+            .filter(|e| e.entry_type == EntryType::Login)
+            .collect();
+
+        // Explicit search mode: rank strictly by search relevance (including URLs)
+        if let Some(raw_q) = query.map(str::trim).filter(|q| !q.is_empty()) {
+            let q = raw_q.to_ascii_lowercase();
+            let mut ranked: Vec<(i32, EntryListItem)> = Vec::new();
+            for item in logins {
+                let score = score_search_relevance(&item, &q);
+                if score > 0 {
+                    ranked.push((score, item));
+                }
+            }
+            sort_scored_entries(&mut ranked);
+            return Ok(ranked.into_iter().map(|(_, item)| item).collect());
         }
 
+        let proc_lower = process_name.trim().to_ascii_lowercase();
+        let is_browser = is_browser_process(&proc_lower);
+        let hint_lower = domain_hint.trim().to_ascii_lowercase();
+        let hint_is_browser = is_browser_label(&hint_lower);
+        let target_host = if !hint_lower.is_empty() && !hint_is_browser {
+            extract_normalized_host(&hint_lower)
+        } else {
+            String::new()
+        };
+        let target_base = base_domain(&target_host);
+        let target_label = primary_domain_label(&target_base);
+        let keywords = extract_title_keywords(window_title);
+
         let mut scored: Vec<(i32, EntryListItem)> = Vec::new();
-        for item in all {
+        for item in logins {
             let mut score = 0i32;
 
-            if !proc_lower.is_empty()
+            // Exact native app match (never match generic browser exe names)
+            if !is_browser
+                && !proc_lower.is_empty()
                 && item
                     .app_patterns
                     .iter()
                     .any(|a| a.trim().to_ascii_lowercase() == proc_lower)
             {
-                score += 100;
+                score += 140;
             }
 
-            if !hint_lower.is_empty() {
-                if item
-                    .url_patterns
-                    .iter()
-                    .any(|u| u.to_ascii_lowercase().contains(&hint_lower))
-                {
-                    score += 80;
+            let title_lower = item.title.to_ascii_lowercase();
+            let user_lower = item
+                .username
+                .as_deref()
+                .unwrap_or("")
+                .to_ascii_lowercase();
+
+            // Domain / host relevance scoring
+            if !target_host.is_empty() {
+                let mut best_url_score = 0i32;
+                for raw_url in &item.url_patterns {
+                    let u_host = extract_normalized_host(raw_url);
+                    if u_host.is_empty() {
+                        continue;
+                    }
+                    let u_base = base_domain(&u_host);
+                    if u_host == target_host {
+                        best_url_score = best_url_score.max(200);
+                    } else if !target_base.is_empty() && u_base == target_base {
+                        best_url_score = best_url_score.max(160);
+                    } else if !target_label.is_empty()
+                        && target_label.len() >= 3
+                        && u_host.contains(&target_label)
+                    {
+                        best_url_score = best_url_score.max(110);
+                    }
                 }
-                if item.title.to_ascii_lowercase().contains(&hint_lower) {
-                    score += 50;
-                }
-                if item
-                    .username
-                    .as_deref()
-                    .is_some_and(|u| u.to_ascii_lowercase().contains(&hint_lower))
-                {
-                    score += 20;
+                score += best_url_score;
+
+                if !target_label.is_empty() {
+                    if title_lower == target_label || title_lower == target_host {
+                        score += 90;
+                    } else if title_lower.starts_with(&target_label) {
+                        score += 70;
+                    } else if target_label.len() >= 3 && title_lower.contains(&target_label) {
+                        score += 55;
+                    }
+                    if target_label.len() >= 3 && user_lower.contains(&target_label) {
+                        score += 20;
+                    }
                 }
             }
 
-            if score > 0 {
-                scored.push((score, item));
+            // Secondary match against cleaned browser/app window title keywords
+            if !keywords.is_empty() {
+                let mut kw_score = 0i32;
+                for kw in &keywords {
+                    if title_lower == *kw {
+                        kw_score += 75;
+                    } else if title_lower.starts_with(kw.as_str()) {
+                        kw_score += 50;
+                    } else if title_lower.contains(kw.as_str()) {
+                        kw_score += 35;
+                    } else if item
+                        .url_patterns
+                        .iter()
+                        .any(|u| extract_normalized_host(u).contains(kw.as_str()))
+                    {
+                        kw_score += 30;
+                    }
+                    if kw_score >= 90 {
+                        break;
+                    }
+                }
+                score += kw_score.min(90);
             }
+
+            scored.push((score, item));
         }
 
-        scored.sort_by_key(|(s, _)| std::cmp::Reverse(*s));
+        // If any real contextual matches exist, show them first sorted by relevance;
+        // otherwise return all logins sorted by favorite -> most recently used -> updated -> title.
+        let has_match = scored.iter().any(|(s, _)| *s > 0);
+        if has_match {
+            sort_scored_entries(&mut scored);
+            // Put matching entries first; keep remaining entries only when there are few matches
+            // so the popup stays focused on relevant saved logins.
+            let matched: Vec<EntryListItem> = scored
+                .into_iter()
+                .filter(|(s, _)| *s > 0)
+                .map(|(_, item)| item)
+                .collect();
+            return Ok(matched);
+        }
+
+        sort_scored_entries(&mut scored);
         Ok(scored.into_iter().map(|(_, item)| item).collect())
     }
 
@@ -817,6 +917,169 @@ impl VaultStore {
 
         Ok(())
     }
+}
+
+fn is_browser_process(proc_lower: &str) -> bool {
+    [
+        "firefox", "chrome", "msedge", "brave", "opera", "vivaldi", "arc", "waterfox",
+    ]
+    .iter()
+    .any(|b| proc_lower.contains(b))
+}
+
+fn is_browser_label(label_lower: &str) -> bool {
+    matches!(
+        label_lower,
+        "firefox"
+            | "mozilla firefox"
+            | "chrome"
+            | "google chrome"
+            | "msedge"
+            | "edge"
+            | "microsoft edge"
+            | "brave"
+            | "opera"
+            | "vivaldi"
+            | "app"
+    )
+}
+
+fn extract_normalized_host(raw: &str) -> String {
+    let trimmed = raw.trim().to_ascii_lowercase();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let without_scheme = trimmed
+        .strip_prefix("https://")
+        .or_else(|| trimmed.strip_prefix("http://"))
+        .unwrap_or(&trimmed);
+    let authority = without_scheme
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or("")
+        .trim();
+    let host_port = authority.rsplit('@').next().unwrap_or(authority);
+    let host = host_port.split(':').next().unwrap_or("").trim();
+    host.strip_prefix("www.").unwrap_or(host).to_string()
+}
+
+fn base_domain(host: &str) -> String {
+    if host.is_empty() {
+        return String::new();
+    }
+    let parts: Vec<&str> = host.split('.').filter(|p| !p.is_empty()).collect();
+    if parts.len() <= 2 {
+        return host.to_string();
+    }
+    let last2 = format!("{}.{}", parts[parts.len() - 2], parts[parts.len() - 1]);
+    if matches!(
+        last2.as_str(),
+        "co.uk" | "co.in" | "com.au" | "co.jp" | "org.uk" | "gov.uk" | "net.in" | "org.in"
+    ) && parts.len() >= 3
+    {
+        return format!("{}.{last2}", parts[parts.len() - 3]);
+    }
+    last2
+}
+
+fn primary_domain_label(base: &str) -> String {
+    base.split('.').next().unwrap_or("").to_string()
+}
+
+fn extract_title_keywords(window_title: &str) -> Vec<String> {
+    if window_title.trim().is_empty() {
+        return Vec::new();
+    }
+    // Strip trailing browser branding first so page titles keep their real service name
+    let mut cleaned = window_title.to_ascii_lowercase();
+    for suffix in &[
+        " — mozilla firefox",
+        " - mozilla firefox",
+        " - google chrome",
+        " - microsoft edge",
+        " - microsoft\u{200B} edge",
+        " - brave",
+        " - opera",
+        " - vivaldi",
+    ] {
+        if let Some(stripped) = cleaned.strip_suffix(suffix) {
+            cleaned = stripped.to_string();
+            break;
+        }
+    }
+
+    let stopwords = [
+        "sign", "signin", "log", "login", "logout", "account", "accounts", "auth",
+        "authentication", "password", "passcode", "continue", "welcome", "portal",
+        "home", "page", "new", "tab", "user", "email", "username", "verify",
+        "verification", "oauth", "sso", "step", "enter", "your", "the", "and",
+        "for", "with", "from", "into", "now", "app", "web", "online", "secure",
+        "access", "manage", "official", "site", "console", "dashboard", "create",
+        "register", "forgot", "reset",
+    ];
+
+    let mut out: Vec<String> = Vec::new();
+    for token in cleaned.split(|c: char| !c.is_ascii_alphanumeric()) {
+        if token.len() < 3 || stopwords.contains(&token) || token.chars().all(|c| c.is_ascii_digit())
+        {
+            continue;
+        }
+        if !out.iter().any(|existing| existing == token) {
+            out.push(token.to_string());
+        }
+        if out.len() >= 6 {
+            break;
+        }
+    }
+    out
+}
+
+fn score_search_relevance(item: &EntryListItem, query_lower: &str) -> i32 {
+    let mut score = 0i32;
+    let title = item.title.to_ascii_lowercase();
+    let user = item.username.as_deref().unwrap_or("").to_ascii_lowercase();
+
+    if title == query_lower {
+        score += 200;
+    } else if title.starts_with(query_lower) {
+        score += 140;
+    } else if title.contains(query_lower) {
+        score += 80;
+    }
+
+    for url in &item.url_patterns {
+        let host = extract_normalized_host(url);
+        if host == query_lower || primary_domain_label(&base_domain(&host)) == query_lower {
+            score = score.max(150);
+            break;
+        }
+        if host.contains(query_lower) {
+            score += 60;
+            break;
+        }
+    }
+
+    if user.starts_with(query_lower) {
+        score += 50;
+    } else if user.contains(query_lower) {
+        score += 35;
+    }
+
+    score
+}
+
+fn sort_scored_entries(entries: &mut [(i32, EntryListItem)]) {
+    entries.sort_by(|(sa, a), (sb, b)| {
+        sb.cmp(sa)
+            .then_with(|| b.favorite.cmp(&a.favorite))
+            .then_with(|| b.last_used_at.cmp(&a.last_used_at))
+            .then_with(|| b.updated_at.cmp(&a.updated_at))
+            .then_with(|| {
+                a.title
+                    .to_ascii_lowercase()
+                    .cmp(&b.title.to_ascii_lowercase())
+            })
+    });
 }
 
 fn row_to_list_item(row: &rusqlite::Row<'_>) -> rusqlite::Result<EntryListItem> {
@@ -1020,6 +1283,61 @@ mod tests {
         store.exclusion_remove(r1.id).unwrap();
         store.exclusion_remove(r2.id).unwrap();
         assert!(store.exclusions_list().unwrap().is_empty());
+
+        store.lock();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_autofill_relevance_sorting() {
+        let dir = std::env::temp_dir().join(format!("huskbox_rank_test_{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = VaultStore::new(dir.join("vault.db"));
+        store.create(&[0xBBu8; 32], "{}").unwrap();
+
+        let mut note = make_draft(EntryType::SecureNote, "Google Recovery Note");
+        note.url_patterns = vec!["https://accounts.google.com".to_string()];
+        let _note_id = store.entry_save(&note).unwrap();
+
+        let mut exact = make_draft(EntryType::Login, "Google Accounts");
+        exact.url_patterns = vec!["https://accounts.google.com/signin".to_string()];
+        let exact_id = store.entry_save(&exact).unwrap();
+
+        let mut sub = make_draft(EntryType::Login, "Gmail");
+        sub.url_patterns = vec!["https://mail.google.com".to_string()];
+        let sub_id = store.entry_save(&sub).unwrap();
+
+        let mut other = make_draft(EntryType::Login, "Spotify");
+        other.url_patterns = vec!["https://open.spotify.com".to_string()];
+        other.favorite = true;
+        let other_id = store.entry_save(&other).unwrap();
+
+        // Exact host match ranks above subdomain match, and SecureNotes are excluded
+        let ranked = store
+            .entries_match_autofill_ranked(
+                "firefox.exe",
+                "accounts.google.com",
+                "Sign in - Google Accounts — Mozilla Firefox",
+                None,
+            )
+            .unwrap();
+        assert_eq!(ranked.len(), 2);
+        assert_eq!(ranked[0].id, exact_id);
+        assert_eq!(ranked[1].id, sub_id);
+
+        // Generic browser name without URL falls back to favorite / recently-used logins first
+        let fallback = store
+            .entries_match_autofill_ranked("firefox.exe", "firefox", "New Tab — Mozilla Firefox", None)
+            .unwrap();
+        assert_eq!(fallback.len(), 3);
+        assert_eq!(fallback[0].id, other_id);
+
+        // Search query ranks URL/title relevance and ignores SecureNote
+        let search = store
+            .entries_match_autofill_ranked("firefox.exe", "firefox", "", Some("gmail"))
+            .unwrap();
+        assert_eq!(search.len(), 1);
+        assert_eq!(search[0].id, sub_id);
 
         store.lock();
         let _ = std::fs::remove_dir_all(&dir);
