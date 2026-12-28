@@ -56,13 +56,13 @@ impl KdfParams {
             // Estimate: each t_cost increment adds ~(elapsed/t_cost) ms
             let ms_per_t = elapsed_ms as f64 / params.t_cost as f64;
             let target_t = (500.0 / ms_per_t).round() as u32;
-            params.t_cost = target_t.max(3).min(32);
+            params.t_cost = target_t.clamp(3, 32);
             tracing::info!(new_t_cost = params.t_cost, "Increased t_cost for target latency");
         } else if elapsed_ms > 800 {
             // Too slow — decrease iterations (but keep minimum 2)
             let ms_per_t = elapsed_ms as f64 / params.t_cost as f64;
             let target_t = (500.0 / ms_per_t).round() as u32;
-            params.t_cost = target_t.max(2).min(32);
+            params.t_cost = target_t.clamp(2, 32);
             tracing::info!(new_t_cost = params.t_cost, "Decreased t_cost for target latency");
         }
 

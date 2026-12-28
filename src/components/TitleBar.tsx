@@ -2,6 +2,7 @@
 // Uses Tauri window management; no focus steal; snap-layout friendly
 
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import { useNavigate } from "react-router-dom";
 import { Minus, Square, X } from "lucide-react";
 import { useVaultStore } from "@/stores/vault";
 import { vaultLock } from "@/lib/tauri";
@@ -9,6 +10,7 @@ import { HuskLogo } from "@/components/HuskLogo";
 
 export function TitleBar() {
   const { status, lock } = useVaultStore();
+  const navigate = useNavigate();
   const appWindow = getCurrentWindow();
 
   const handleMinimize = () => appWindow.minimize();
@@ -16,8 +18,12 @@ export function TitleBar() {
   const handleClose = () => appWindow.close();
 
   const handleLock = async () => {
-    await vaultLock();
-    lock();
+    try {
+      await vaultLock();
+    } finally {
+      lock();
+      navigate("/unlock");
+    }
   };
 
   return (
@@ -30,15 +36,10 @@ export function TitleBar() {
       }}
     >
       {/* App identity */}
-      <div data-tauri-drag-region className="flex items-center gap-2.5 pointer-events-none">
-        <div
-          className="w-5 h-5 rounded-md gradient-accent flex items-center justify-center shadow-sm overflow-hidden"
-          aria-hidden="true"
-        >
-          <HuskLogo size={14} color="#ffffff" tight />
-        </div>
+      <div data-tauri-drag-region className="flex items-center gap-2 pointer-events-none">
+        <HuskLogo size={14} color="var(--text)" tight />
         <span
-          className="font-semibold text-sm"
+          className="font-semibold text-sm leading-none"
           style={{ color: "var(--text)" }}
         >
           HuskBox
@@ -49,7 +50,8 @@ export function TitleBar() {
       <div className="flex items-center gap-1 z-10">
         {status === "unlocked" && (
           <button
-            onClick={handleLock}
+            type="button"
+            onClick={() => void handleLock()}
             className="hb-btn-ghost flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs mr-2 cursor-pointer"
             title="Lock vault"
             aria-label="Lock vault"

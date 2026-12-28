@@ -51,3 +51,68 @@ impl SettingsStore {
         Ok(())
     }
 }
+
+/// Apply screen-capture protection to HuskBox windows using Tauri's native
+/// Windows `SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)` wrapper.
+/// Skips the hidden `popup` window to avoid Windows rendering a blank framed window
+/// while it is supposed to stay hidden; `show_popup` applies it when shown.
+pub fn apply_capture_protection(app: &tauri::AppHandle, enabled: bool) {
+    use tauri::Manager;
+    if let Some(main_win) = app.get_webview_window("main") {
+        if let Err(err) = main_win.set_content_protected(enabled) {
+            tracing::warn!(window = "main", error = %err, "Failed to update capture protection");
+        }
+    }
+    if let Some(popup) = app.get_webview_window("popup") {
+        if popup.is_visible().unwrap_or(false) {
+            if let Err(err) = popup.set_content_protected(enabled) {
+                tracing::warn!(window = "popup", error = %err, "Failed to update capture protection");
+            }
+        }
+    }
+}
+
+/// Add or remove HuskBox from the current user's Windows startup Run registry key.
+pub fn apply_start_with_windows(enabled: bool) -> Result<(), AppError> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        const RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
+        const VALUE_NAME: &str = "HuskBox";
+
+        let status = if enabled {
+            let exe_path = std::env::current_exe().map_err(AppError::Io)?;
+            let exe_quoted = format!("\"{}\"", exe_path.to_string_lossy());
+            std::process::Command::new("reg")
+                .args(["add", RUN_KEY, "/v", VALUE_NAME, "/t", "REG_SZ", "/d", &exe_quoted, "/f"])
+                .creation_flags(CREATE_NO_WINDOW)
+                .status()
+                .map_err(AppError::Io)?
+        } else {
+            let st = std::process::Command::new("reg")
+                .args(["delete", RUN_KEY, "/v", VALUE_NAME, "/f"])
+                .creation_flags(CREATE_NO_WINDOW)
+                .status()
+                .map_err(AppError::Io)?;
+            // `reg delete` returns exit code 1 if the value was already absent — treat as success.
+            if st.success() || st.code() == Some(1) {
+                return Ok(());
+            }
+            st
+        };
+
+        if !status.success() {
+            return Err(AppError::Other(
+                "Failed to update Windows startup setting".to_string(),
+            ));
+        }
+    }
+
+    #[cfg(not(windows))]
+    {
+        let _ = enabled;
+    }
+
+    Ok(())
+}

@@ -6,7 +6,17 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { CollapsedCapsule } from './CollapsedCapsule';
 import { ExpandedCapsule } from './ExpandedCapsule';
 import type { EntryListItem } from './types';
-import { entryReveal } from '@/lib/tauri';
+import {
+  entryReveal,
+  entryGetFull,
+  entryGetHistory,
+  entryRevealHistory,
+  entryRestoreHistory,
+  type PasswordHistoryItem,
+} from '@/lib/tauri';
+import { copyWithAutoClear } from '@/lib/clipboard';
+import { useVaultStore } from '@/stores/vault';
+import { useToast } from '@/components/Toast';
 
 // ── Animation config ──────────────────────────────────────────────────────────
 
@@ -47,6 +57,15 @@ function getExpandedRowSpan(entry: EntryListItem): number {
   return chipSections >= 1 ? 3 : 2;
 }
 
+// ── Safe optional toast hook (keeps isolated unit tests rendering cleanly) ───
+function useOptionalToast() {
+  try {
+    return useToast();
+  } catch {
+    return null;
+  }
+}
+
 // ── Component ─────────────────────────────────────────────────────────────────
 
 function CapsuleCardInner({
@@ -61,18 +80,53 @@ function CapsuleCardInner({
   columns = 2,
   onKeyDown,
 }: CapsuleCardProps) {
+  const toast = useOptionalToast();
+  const clearSecs = useVaultStore((s) => s.settings?.clipboard_clear_secs ?? 15);
+
   // ── Security-critical local state: passwords NEVER in global store ─────────
   const [revealedPassword, setRevealedPassword] = useState<string | null>(null);
   const [isRevealing, setIsRevealing] = useState(false);
+  const [notes, setNotes] = useState<string | undefined>(undefined);
+  const [history, setHistory] = useState<PasswordHistoryItem[]>([]);
   const revealTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const cardRef = useRef<HTMLDivElement>(null);
 
-  // ── Clear password on collapse or unmount ─────────────────────────────────
+  // ── Load decrypted notes & password history lazily when expanded ──────────
   useEffect(() => {
     if (!isExpanded) {
       clearRevealedPassword();
+      setNotes(undefined);
+      setHistory([]);
+      return;
     }
-  }, [isExpanded]);
+
+    let cancelled = false;
+    entryGetFull?.(entry.id)
+      ?.then((full) => {
+        if (!cancelled && full?.notes) {
+          setNotes(full.notes);
+        }
+      })
+      .catch(() => {
+        // Non-fatal if full entry lookup fails
+      });
+
+    if (entry.entry_type === 'login') {
+      entryGetHistory?.(entry.id)
+        ?.then((items) => {
+          if (!cancelled && Array.isArray(items)) {
+            setHistory(items);
+          }
+        })
+        .catch(() => {
+          // Non-fatal
+        });
+    }
+
+    return () => {
+      cancelled = true;
+    };
+  }, [isExpanded, entry.id, entry.entry_type]);
 
   useEffect(() => {
     return () => clearRevealedPassword();
@@ -99,7 +153,6 @@ function CapsuleCardInner({
   }
 
   const handleReveal = useCallback(async () => {
-    // If currently revealed, hide immediately
     if (revealedPassword !== null) {
       clearRevealedPassword();
       return;
@@ -109,25 +162,53 @@ function CapsuleCardInner({
     try {
       const pwd = await entryReveal(entry.id);
       setRevealedPassword(pwd);
-      // Auto-clear after configured duration
       if (revealTimerRef.current) clearTimeout(revealTimerRef.current);
       revealTimerRef.current = setTimeout(() => {
         setRevealedPassword(null);
       }, REVEAL_DURATION_SECS * 1000);
     } catch (err) {
       console.error('Failed to reveal password:', err);
+      toast?.showToast({ type: 'error', title: 'Failed to reveal password' });
     } finally {
       setIsRevealing(false);
     }
-  }, [entry.id, revealedPassword]);
+  }, [entry.id, revealedPassword, toast]);
 
-  const handleCopy = useCallback(async (_field: string, value: string) => {
+  const handleCopy = useCallback(async (field: string, value: string) => {
     try {
-      await navigator.clipboard.writeText(value);
+      let textToCopy = value;
+      if (field === 'password' && !textToCopy) {
+        textToCopy = await entryReveal(entry.id);
+      }
+      if (!textToCopy) return;
+      await copyWithAutoClear(textToCopy, clearSecs);
+      const label = field.charAt(0).toUpperCase() + field.slice(1);
+      if (clearSecs > 0) {
+        toast?.copyToast(label, clearSecs);
+      } else {
+        toast?.showToast({ type: 'success', title: `${label} copied` });
+      }
     } catch (err) {
       console.error('Clipboard write failed:', err);
+      toast?.showToast({ type: 'error', title: 'Clipboard write failed' });
     }
-  }, []);
+  }, [entry.id, clearSecs, toast]);
+
+  const handleRevealHistory = useCallback(async (historyId: number): Promise<string> => {
+    return entryRevealHistory(entry.id, historyId);
+  }, [entry.id]);
+
+  const handleRestoreHistory = useCallback(async (historyId: number) => {
+    try {
+      await entryRestoreHistory(entry.id, historyId);
+      setRevealedPassword(null);
+      const updated = await entryGetHistory(entry.id);
+      setHistory(updated);
+      toast?.showToast({ type: 'success', title: 'Previous password restored' });
+    } catch {
+      toast?.showToast({ type: 'error', title: 'Failed to restore password' });
+    }
+  }, [entry.id, toast]);
 
   const handleFavStar = useCallback((e: React.MouseEvent) => {
     e.stopPropagation();
@@ -186,11 +267,15 @@ function CapsuleCardInner({
           <ExpandedCapsule
             key="expanded"
             entry={entry}
+            notes={notes}
+            history={history}
             revealedPassword={revealedPassword}
             isRevealed={revealedPassword !== null}
             isRevealing={isRevealing}
             onReveal={handleReveal}
             onCopy={handleCopy}
+            onRevealHistory={handleRevealHistory}
+            onRestoreHistory={handleRestoreHistory}
             onClose={onCollapse}
             onEdit={onEdit}
             onDelete={onDelete}

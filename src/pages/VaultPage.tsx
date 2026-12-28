@@ -9,17 +9,18 @@ import { motion, AnimatePresence } from "framer-motion";
 import {
   Star, Key, FileText, CreditCard, User, Search, Plus, LayoutGrid, Command,
   Activity, Dna, Settings, Lock, Eye, EyeOff, Copy, Check, Hash, RotateCcw,
-  Trash2, Edit3, Globe, AppWindow, Clock, Tag,
+  Trash2, Edit3, Globe, AppWindow, Clock, Tag, Monitor,
   AlertTriangle, ShieldCheck, Sun, Moon, ScanFace, RefreshCw, Download, Upload
 } from "lucide-react";
 import {
   entriesList, entryGetFull, entryReveal, entrySave, entryDelete,
   entriesListTrash, entryRestore, entryDeletePermanent, entriesEmptyTrash,
-  vaultLock, settingsGet, settingsSet, vaultSetPin, vaultHasPin,
+  vaultHealthAudit, vaultLock, settingsGet, settingsSet, vaultSetPin, vaultHasPin,
   vaultHasFaceId, vaultRemoveFaceId, vaultPurgeEntries, generatorGenerate,
   type EntryListItem, type TrashEntryItem, type Entry, type EntryDraft, type AppSettings,
-  type GeneratorOptions
+  type GeneratorOptions, type HealthAuditReport
 } from "@/lib/tauri";
+import { copyWithAutoClear } from "@/lib/clipboard";
 import { useVaultStore } from "@/stores/vault";
 import { LetterAvatar } from "@/components/LetterAvatar";
 import { EntryEditor } from "@/components/EntryEditor";
@@ -41,7 +42,7 @@ const isVaultCategory = (cat: SidebarCategory): boolean => {
 
 export function VaultPage() {
   const navigate = useNavigate();
-  const { setStatus, setEntries: setStoreEntries } = useVaultStore();
+  const { setStatus, setEntries: setStoreEntries, setSettings: setStoreSettings } = useVaultStore();
   const { showToast, copyToast } = useToast();
 
   // Navigation state
@@ -79,6 +80,8 @@ export function VaultPage() {
   const [emptyTrashModalOpen, setEmptyTrashModalOpen] = useState(false);
   const [emptyingTrash, setEmptyingTrash] = useState(false);
   const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(null);
+  const [healthReport, setHealthReport] = useState<HealthAuditReport | null>(null);
+  const [loadingHealth, setLoadingHealth] = useState(false);
 
   // Settings
   const [settings, setSettings] = useState<AppSettings>({
@@ -142,9 +145,13 @@ export function VaultPage() {
   const handleCopyGenPassword = async () => {
     if (!generatedPassword) return;
     try {
-      await navigator.clipboard.writeText(generatedPassword);
+      await copyWithAutoClear(generatedPassword, settings.clipboard_clear_secs);
       setCopiedGenPassword(true);
-      copyToast("Password", settings.clipboard_clear_secs || 15);
+      if (settings.clipboard_clear_secs > 0) {
+        copyToast("Password", settings.clipboard_clear_secs);
+      } else {
+        showToast({ type: "success", title: "Password copied" });
+      }
       setTimeout(() => setCopiedGenPassword(false), 2000);
     } catch {
       showToast({ type: "error", title: "Clipboard write failed" });
@@ -404,13 +411,17 @@ export function VaultPage() {
     }
   };
 
-  // Copy field with auto-clear toast notice
+  // Copy field with real hash-checked clipboard auto-clear
   const handleCopy = async (fieldName: string, textToCopy?: string) => {
     if (!textToCopy) return;
     try {
-      await navigator.clipboard.writeText(textToCopy);
+      await copyWithAutoClear(textToCopy, settings.clipboard_clear_secs);
       setCopiedField(fieldName);
-      copyToast(fieldName, settings.clipboard_clear_secs || 15);
+      if (settings.clipboard_clear_secs > 0) {
+        copyToast(fieldName, settings.clipboard_clear_secs);
+      } else {
+        showToast({ type: "success", title: `${fieldName} copied` });
+      }
       setTimeout(() => setCopiedField(null), 2000);
     } catch (e) {
       showToast({ type: "error", title: "Clipboard write failed" });
@@ -422,9 +433,13 @@ export function VaultPage() {
     if (!selectedId) return;
     try {
       const pw = await entryReveal(selectedId);
-      await navigator.clipboard.writeText(pw);
+      await copyWithAutoClear(pw, settings.clipboard_clear_secs);
       setCopiedField("password");
-      copyToast("Password", settings.clipboard_clear_secs || 15);
+      if (settings.clipboard_clear_secs > 0) {
+        copyToast("Password", settings.clipboard_clear_secs);
+      } else {
+        showToast({ type: "success", title: "Password copied" });
+      }
       setTimeout(() => setCopiedField(null), 2000);
     } catch {
       showToast({ type: "error", title: "Could not copy password" });
@@ -575,19 +590,64 @@ export function VaultPage() {
     }
   };
 
-  // Update setting
+  // Load real password health audit when opening the Health view
+  const runHealthAudit = useCallback(async () => {
+    setLoadingHealth(true);
+    try {
+      const report = await vaultHealthAudit();
+      setHealthReport(report);
+    } catch (e) {
+      console.error("Health audit failed:", e);
+      showToast({ type: "error", title: "Failed to run password health audit" });
+    } finally {
+      setLoadingHealth(false);
+    }
+  }, [showToast]);
+
+  useEffect(() => {
+    if (category === "health") {
+      void runHealthAudit();
+    }
+  }, [category, runHealthAudit]);
+
+  // Update setting (and sync global store so auto-lock / theme:auto update immediately)
   const updateSetting = async <K extends keyof AppSettings>(key: K, val: AppSettings[K]) => {
     const next = { ...settings, [key]: val };
     setSettings(next);
+    setStoreSettings(next);
     if (key === "theme") {
-      document.documentElement.setAttribute("data-theme", val === "auto" ? "dark" : (val as string));
+      const resolved =
+        val === "auto"
+          ? window.matchMedia("(prefers-color-scheme: dark)").matches
+            ? "dark"
+            : "light"
+          : (val as string);
+      document.documentElement.setAttribute("data-theme", resolved);
     }
-    await settingsSet(next);
+    try {
+      await settingsSet(next);
+    } catch {
+      showToast({ type: "error", title: "Failed to save setting" });
+    }
   };
 
-  // Global Keyboard Shortcuts
+  // Global Keyboard Shortcuts & Escape handling for confirmation modals
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        if (deleteConfirmId) {
+          setDeleteConfirmId(null);
+          return;
+        }
+        if (emptyTrashModalOpen && !emptyingTrash) {
+          setEmptyTrashModalOpen(false);
+          return;
+        }
+        if (purgeModalOpen && !purging) {
+          setPurgeModalOpen(false);
+          return;
+        }
+      }
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
         setCommandPaletteOpen(true);
@@ -600,13 +660,13 @@ export function VaultPage() {
         handleLock();
       } else if (e.key === "/" && document.activeElement?.tagName !== "INPUT" && document.activeElement?.tagName !== "TEXTAREA") {
         e.preventDefault();
-        document.getElementById("vault-search-input")?.focus();
+        document.getElementById("vault-search")?.focus();
       }
     };
 
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [handleLock]);
+  }, [handleLock, deleteConfirmId, emptyTrashModalOpen, emptyingTrash, purgeModalOpen, purging]);
 
   // Counts for sidebar badges
   const counts = useMemo(() => {
@@ -974,49 +1034,139 @@ export function VaultPage() {
             )}
           </div>
         ) : category === "health" ? (
-          /* Password Health Dashboard */
-          <div className="p-8 max-w-2xl mx-auto w-full flex flex-col gap-6">
-            <div className="flex items-center gap-3">
-              <Activity className="w-6 h-6 text-[var(--accent)]" />
-              <div>
-                <h1 className="text-lg font-bold">Password Health Audit</h1>
-                <p className="text-xs text-[var(--text-dim)]">
-                  Live offline audit of your passwords against known security criteria
-                </p>
+          /* Real Offline Password Health Dashboard */
+          <div className="p-8 max-w-3xl mx-auto w-full flex flex-col gap-6">
+            <div className="flex items-center justify-between gap-4">
+              <div className="flex items-center gap-3">
+                <Activity className="w-6 h-6 text-[var(--accent)]" />
+                <div>
+                  <h1 className="text-lg font-bold">Password Health Audit</h1>
+                  <p className="text-xs text-[var(--text-dim)]">
+                    Computed locally inside Rust — plaintext passwords never leave the vault engine
+                  </p>
+                </div>
               </div>
+              <button
+                type="button"
+                disabled={loadingHealth}
+                onClick={() => void runHealthAudit()}
+                className="hb-btn hb-btn-secondary px-3 py-1.5 text-xs font-medium flex items-center gap-1.5 shrink-0 cursor-pointer disabled:opacity-40"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${loadingHealth ? "animate-spin" : ""}`} />
+                <span>Rescan</span>
+              </button>
             </div>
 
             {/* Score card */}
             <div className="glass-card p-6 rounded-2xl border border-[var(--border)] flex items-center justify-between">
               <div>
                 <div className="text-3xl font-extrabold text-[var(--text)] font-mono">
-                  {entries.length > 0 ? "92 / 100" : "N/A"}
+                  {healthReport && healthReport.total_logins > 0
+                    ? `${healthReport.score} / 100`
+                    : loadingHealth
+                      ? "…"
+                      : "N/A"}
                 </div>
-                <div className="text-xs font-medium mt-1">Excellent Security Score</div>
+                <div className="text-xs font-medium mt-1">
+                  {!healthReport || healthReport.total_logins === 0
+                    ? "No logins to analyze yet"
+                    : healthReport.score >= 85
+                      ? "Strong Security Score"
+                      : healthReport.score >= 60
+                        ? "Fair — Some Passwords Need Attention"
+                        : "At Risk — Action Recommended"}
+                </div>
                 <div className="text-[11px] text-[var(--text-dim)] mt-0.5">
-                  {entries.length} items analyzed
+                  {healthReport ? `${healthReport.total_logins} logins analyzed` : "Running audit…"}
                 </div>
               </div>
               <ShieldCheck className="w-12 h-12 text-[var(--text)] opacity-80" />
             </div>
 
-            {/* Breakdown sections */}
-            <div className="grid grid-cols-3 gap-3 text-xs">
+            {/* Breakdown tiles */}
+            <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 text-xs">
               <div className="p-4 rounded-xl bg-[var(--bg-elev)] border border-[var(--border)]">
-                <div className="text-[var(--text-dim)]">Weak Passwords</div>
-                <div className="text-lg font-bold text-[var(--text)] mt-1 font-mono">0</div>
-              </div>
-              <div className="p-4 rounded-xl bg-[var(--bg-elev)] border border-[var(--border)]">
-                <div className="text-[var(--text-dim)]">Reused Passwords</div>
-                <div className="text-lg font-bold text-[var(--text)] mt-1 font-mono">0</div>
-              </div>
-              <div className="p-4 rounded-xl bg-[var(--bg-elev)] border border-[var(--border)]">
-                <div className="text-[var(--text-dim)]">Old (&gt;90 days)</div>
+                <div className="text-[var(--text-dim)]">Empty</div>
                 <div className="text-lg font-bold text-[var(--text)] mt-1 font-mono">
-                  {entries.length}
+                  {healthReport?.empty.length ?? 0}
+                </div>
+              </div>
+              <div className="p-4 rounded-xl bg-[var(--bg-elev)] border border-[var(--border)]">
+                <div className="text-[var(--text-dim)]">Weak</div>
+                <div className="text-lg font-bold text-[var(--text)] mt-1 font-mono">
+                  {healthReport?.weak.length ?? 0}
+                </div>
+              </div>
+              <div className="p-4 rounded-xl bg-[var(--bg-elev)] border border-[var(--border)]">
+                <div className="text-[var(--text-dim)]">Reused</div>
+                <div className="text-lg font-bold text-[var(--text)] mt-1 font-mono">
+                  {healthReport?.reused_count ?? 0}
+                </div>
+              </div>
+              <div className="p-4 rounded-xl bg-[var(--bg-elev)] border border-[var(--border)]">
+                <div className="text-[var(--text-dim)]">Old (&gt;90d)</div>
+                <div className="text-lg font-bold text-[var(--text)] mt-1 font-mono">
+                  {healthReport?.stale.length ?? 0}
+                </div>
+              </div>
+              <div className="p-4 rounded-xl bg-[var(--bg-elev)] border border-[var(--border)]">
+                <div className="text-[var(--text-dim)]">HTTP URLs</div>
+                <div className="text-lg font-bold text-[var(--text)] mt-1 font-mono">
+                  {healthReport?.insecure_urls.length ?? 0}
                 </div>
               </div>
             </div>
+
+            {/* Actionable Issue Lists */}
+            {healthReport &&
+              [
+                { label: "Missing Passwords", items: healthReport.empty },
+                { label: "Weak Passwords", items: healthReport.weak },
+                {
+                  label: "Reused Passwords",
+                  items: healthReport.reused_groups.flatMap((g) => g.items),
+                },
+                { label: "Unencrypted HTTP URLs", items: healthReport.insecure_urls },
+                { label: "Old Passwords (>90 days)", items: healthReport.stale },
+              ]
+                .filter((section) => section.items.length > 0)
+                .map((section) => (
+                  <div
+                    key={section.label}
+                    className="glass-card rounded-2xl border border-[var(--border)] overflow-hidden"
+                  >
+                    <div className="px-4 py-2.5 border-b border-[var(--border)] bg-[var(--bg)]/50 text-xs font-semibold flex items-center justify-between">
+                      <span>{section.label}</span>
+                      <span className="font-mono text-[11px] text-[var(--text-dim)]">
+                        {section.items.length}
+                      </span>
+                    </div>
+                    <div className="divide-y divide-[var(--border)]/50 max-h-60 overflow-y-auto">
+                      {section.items.map((issue, idx) => (
+                        <button
+                          key={`${section.label}-${issue.id}-${idx}`}
+                          type="button"
+                          onClick={() => {
+                            setCategory("all");
+                            setGridCategory("all");
+                            setActiveTag(null);
+                            setExpandedCapsuleId(issue.id);
+                          }}
+                          className="w-full px-4 py-2.5 text-left flex items-center justify-between gap-3 hover:bg-[var(--bg-hover)]/60 transition cursor-pointer"
+                        >
+                          <div className="min-w-0">
+                            <div className="text-xs font-semibold truncate">{issue.title}</div>
+                            <div className="text-[11px] text-[var(--text-dim)] truncate">
+                              {issue.username ? `${issue.username} · ` : ""}
+                              {issue.reason}
+                            </div>
+                          </div>
+                          <span className="text-[11px] text-[var(--accent)] shrink-0">Open</span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                ))}
           </div>
         ) : category === "generator" ? (
           /* Embedded Full Generator View */
@@ -1240,17 +1390,77 @@ export function VaultPage() {
                 </select>
               </div>
 
+              <div className="flex items-center justify-between gap-4 py-2 border-b border-[var(--border)]/50">
+                <div>
+                  <div className="text-xs font-medium flex items-center gap-2">
+                    <span>Screenshots &amp; Screen Capture</span>
+                    <span
+                      className={`px-2 py-0.5 rounded-full text-[10px] font-semibold ${
+                        settings.capture_protection
+                          ? "bg-[var(--accent)] text-[var(--accent-fg)]"
+                          : "bg-[var(--bg-hover)] text-[var(--text-dim)] border border-[var(--border)]"
+                      }`}
+                    >
+                      {settings.capture_protection ? "Blocked" : "Allowed"}
+                    </span>
+                  </div>
+                  <div className="text-[11px] text-[var(--text-dim)] mt-0.5">
+                    {settings.capture_protection
+                      ? "Hidden from screenshots, Snipping Tool, and screen recording"
+                      : "Visible in screenshots and screen recording"}
+                  </div>
+                </div>
+                <div className="flex items-center p-1 rounded-xl bg-[var(--bg)] border border-[var(--border)] gap-1 shrink-0">
+                  <button
+                    type="button"
+                    aria-pressed={settings.capture_protection}
+                    onClick={() => {
+                      void updateSetting("capture_protection", true);
+                      showToast({
+                        type: "info",
+                        title: "Screenshots & screen capture blocked",
+                      });
+                    }}
+                    className={`px-3 py-1 rounded-lg text-xs font-medium transition cursor-pointer ${
+                      settings.capture_protection
+                        ? "bg-[var(--bg-elev)] text-[var(--text)] shadow-sm"
+                        : "text-[var(--text-dim)] hover:text-[var(--text)]"
+                    }`}
+                  >
+                    Block
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={!settings.capture_protection}
+                    onClick={() => {
+                      void updateSetting("capture_protection", false);
+                      showToast({
+                        type: "info",
+                        title: "Screenshots & screen capture allowed",
+                      });
+                    }}
+                    className={`px-3 py-1 rounded-lg text-xs font-medium transition cursor-pointer ${
+                      !settings.capture_protection
+                        ? "bg-[var(--bg-elev)] text-[var(--text)] shadow-sm"
+                        : "text-[var(--text-dim)] hover:text-[var(--text)]"
+                    }`}
+                  >
+                    Allow
+                  </button>
+                </div>
+              </div>
+
               <div className="flex items-center justify-between py-2 border-b border-[var(--border)]/50">
                 <div>
-                  <div className="text-xs font-medium">Screen Capture Protection</div>
+                  <div className="text-xs font-medium">Start with Windows</div>
                   <div className="text-[11px] text-[var(--text-dim)]">
-                    Prevent screenshots and screen recording of vault window
+                    Launch HuskBox automatically when you sign in to Windows
                   </div>
                 </div>
                 <input
                   type="checkbox"
-                  checked={settings.capture_protection}
-                  onChange={(e) => updateSetting("capture_protection", e.target.checked)}
+                  checked={settings.start_with_windows}
+                  onChange={(e) => updateSetting("start_with_windows", e.target.checked)}
                   className="accent-[var(--accent)] w-4 h-4 cursor-pointer"
                 />
               </div>
@@ -1381,7 +1591,7 @@ export function VaultPage() {
                   <button
                     type="button"
                     onClick={() => updateSetting("theme", "dark")}
-                    className={`flex items-center gap-1.5 px-3 py-1 rounded-lg text-xs font-medium transition ${settings.theme === "dark" ? "bg-[var(--bg-elev)] text-[var(--text)] shadow-sm" : "text-[var(--text-dim)]"
+                    className={`flex items-center gap-1.5 px-3 py-1 rounded-lg text-xs font-medium transition cursor-pointer ${settings.theme === "dark" ? "bg-[var(--bg-elev)] text-[var(--text)] shadow-sm" : "text-[var(--text-dim)]"
                       }`}
                   >
                     <Moon className="w-3.5 h-3.5" />
@@ -1390,11 +1600,20 @@ export function VaultPage() {
                   <button
                     type="button"
                     onClick={() => updateSetting("theme", "light")}
-                    className={`flex items-center gap-1.5 px-3 py-1 rounded-lg text-xs font-medium transition ${settings.theme === "light" ? "bg-[var(--bg-elev)] text-[var(--text)] shadow-sm" : "text-[var(--text-dim)]"
+                    className={`flex items-center gap-1.5 px-3 py-1 rounded-lg text-xs font-medium transition cursor-pointer ${settings.theme === "light" ? "bg-[var(--bg-elev)] text-[var(--text)] shadow-sm" : "text-[var(--text-dim)]"
                       }`}
                   >
                     <Sun className="w-3.5 h-3.5" />
                     <span>Light</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => updateSetting("theme", "auto")}
+                    className={`flex items-center gap-1.5 px-3 py-1 rounded-lg text-xs font-medium transition cursor-pointer ${settings.theme === "auto" ? "bg-[var(--bg-elev)] text-[var(--text)] shadow-sm" : "text-[var(--text-dim)]"
+                      }`}
+                  >
+                    <Monitor className="w-3.5 h-3.5" />
+                    <span>Auto</span>
                   </button>
                 </div>
               </div>

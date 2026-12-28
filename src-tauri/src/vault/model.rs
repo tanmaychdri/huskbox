@@ -87,6 +87,13 @@ pub struct PasswordHistory {
     pub changed_at: DateTime<Utc>,
 }
 
+/// Lightweight metadata for a password history entry (no secret).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PasswordHistoryItem {
+    pub id: i64,
+    pub changed_at: DateTime<Utc>,
+}
+
 /// Metadata stored in the `meta` table.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct VaultMeta {

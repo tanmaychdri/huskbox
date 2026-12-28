@@ -17,10 +17,11 @@ use crate::crypto::{
     rng::random_key_256,
 };
 use crate::vault::{
-    CsvImportPreview, EntryDraft, ExportOptions, ExportSummary, ImportOptions, ImportSummary,
-    VaultStore, export_csv_to_dir, import_csv_into_store, preview_csv,
+    CsvImportPreview, EntryDraft, ExportOptions, ExportSummary, HealthAuditReport, ImportOptions,
+    ImportSummary, VaultStore, export_csv_to_dir, import_csv_into_store, preview_csv,
+    run_health_audit,
 };
-use crate::vault::model::{EntryListItem, TrashEntryItem};
+use crate::vault::model::{EntryListItem, PasswordHistoryItem, TrashEntryItem};
 use crate::auth::{HelloAuth, SessionState};
 use crate::auth::session::UnlockMethod;
 use crate::settings::{AppSettings, SettingsStore};
@@ -86,7 +87,7 @@ impl AppState {
             }
         }
         let secret = crate::crypto::rng::random_key_256()?;
-        std::fs::write(&path, &secret)?;
+        std::fs::write(&path, secret)?;
         Ok(secret)
     }
 }
@@ -496,6 +497,50 @@ pub fn entries_empty_trash(state: State<AppState>) -> Result<usize, String> {
     state.vault.entries_empty_trash().map_err(|e| e.to_string())
 }
 
+/// Run a real offline password health audit (no plaintext passwords leave Rust).
+#[tauri::command]
+pub fn vault_health_audit(state: State<AppState>) -> Result<HealthAuditReport, String> {
+    run_health_audit(&state.vault).map_err(|e| e.to_string())
+}
+
+/// List password history metadata for an entry (most recent first, no secrets).
+#[tauri::command]
+pub fn entry_get_history(
+    id: String,
+    state: State<AppState>,
+) -> Result<Vec<PasswordHistoryItem>, String> {
+    let uuid = id.parse::<Uuid>().map_err(|e| e.to_string())?;
+    state.vault.entry_get_history(&uuid).map_err(|e| e.to_string())
+}
+
+/// Reveal a single historical password on demand.
+#[tauri::command]
+pub fn entry_reveal_history(
+    id: String,
+    history_id: i64,
+    state: State<AppState>,
+) -> Result<String, String> {
+    let uuid = id.parse::<Uuid>().map_err(|e| e.to_string())?;
+    state
+        .vault
+        .entry_reveal_history_password(&uuid, history_id)
+        .map_err(|e| e.to_string())
+}
+
+/// Restore a historical password as the entry's current password.
+#[tauri::command]
+pub fn entry_restore_history(
+    id: String,
+    history_id: i64,
+    state: State<AppState>,
+) -> Result<(), String> {
+    let uuid = id.parse::<Uuid>().map_err(|e| e.to_string())?;
+    state
+        .vault
+        .entry_restore_history_password(&uuid, history_id)
+        .map_err(|e| e.to_string())
+}
+
 /// Preview a browser-exported CSV file without returning plaintext passwords.
 #[tauri::command]
 pub fn vault_preview_csv(
@@ -573,7 +618,7 @@ pub fn generator_generate(opts: GeneratorOptions) -> Result<String, String> {
         let words = ["correct", "horse", "battery", "staple", "vault", "cloud",
                       "river", "stone", "flame", "bright", "swift", "calm",
                       "lunar", "frost", "amber", "cedar", "delta", "echo"];
-        let count = opts.word_count.unwrap_or(4).min(8).max(3);
+        let count = opts.word_count.unwrap_or(4).clamp(3, 8);
         let random = random_bytes(count).map_err(|e| e.to_string())?;
         let passphrase: Vec<&str> = random
             .iter()
@@ -592,7 +637,7 @@ pub fn generator_generate(opts: GeneratorOptions) -> Result<String, String> {
         return Err("At least one character set must be selected".to_string());
     }
 
-    let length = opts.length.min(128).max(8);
+    let length = opts.length.clamp(8, 128);
     let random = random_bytes(length * 2).map_err(|e| e.to_string())?;
     let chars: Vec<char> = charset.chars().collect();
     let password: String = random
@@ -628,8 +673,23 @@ pub fn settings_get(state: State<AppState>) -> AppSettings {
 }
 
 #[tauri::command]
-pub fn settings_set(settings: AppSettings, state: State<AppState>) -> Result<(), String> {
-    state.settings.save(&settings).map_err(|e| e.to_string())
+pub fn settings_set(
+    settings: AppSettings,
+    app: AppHandle,
+    state: State<AppState>,
+) -> Result<(), String> {
+    let prev = state.settings.load();
+    state.settings.save(&settings).map_err(|e| e.to_string())?;
+
+    crate::settings::apply_capture_protection(&app, settings.capture_protection);
+
+    if settings.start_with_windows != prev.start_with_windows {
+        if let Err(err) = crate::settings::apply_start_with_windows(settings.start_with_windows) {
+            tracing::warn!(error = %err, "Failed to update Windows startup setting");
+        }
+    }
+
+    Ok(())
 }
 
 #[tauri::command]

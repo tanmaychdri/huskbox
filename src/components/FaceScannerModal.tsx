@@ -2,7 +2,7 @@
 // Works with ANY standard RGB webcam, USB camera, or laptop camera.
 
 import { useState, useEffect, useRef, useCallback } from "react";
-import { motion, AnimatePresence } from "framer-motion";
+import { motion } from "framer-motion";
 import { X, Check, ScanFace, AlertCircle, RefreshCw, Camera } from "lucide-react";
 import {
   stopCamera,
@@ -49,6 +49,7 @@ export function FaceScannerModal({
   const displayCanvasRef = useRef<HTMLCanvasElement | null>(null);
 
   const [stream, setStream] = useState<MediaStream | null>(null);
+  const streamRef = useRef<MediaStream | null>(null);
   const [cameras, setCameras] = useState<CameraDevice[]>([]);
   const [activeCameraId, setActiveCameraId] = useState<string>("");
   const [cameraError, setCameraError] = useState<string | null>(null);
@@ -67,13 +68,15 @@ export function FaceScannerModal({
   const darkCountRef = useRef(0);
   const lastSampleTimeRef = useRef(0);
 
-  // Clean stop of camera
+  // Clean stop of camera (uses ref so dependency identity never changes and
+  // never triggers an infinite stop/restart loop inside the init useEffect).
   const cleanupCamera = useCallback(() => {
-    if (stream) {
-      stopCamera(stream);
-      setStream(null);
+    if (streamRef.current) {
+      stopCamera(streamRef.current);
+      streamRef.current = null;
     }
-  }, [stream]);
+    setStream(null);
+  }, []);
 
   // Start camera and setup on modal open
   useEffect(() => {
@@ -120,6 +123,7 @@ export function FaceScannerModal({
           stopCamera(activeStream);
           return;
         }
+        streamRef.current = activeStream;
         setStream(activeStream);
 
         // Enumerate devices once permission is active to get complete labels
@@ -157,9 +161,25 @@ export function FaceScannerModal({
       isCancelled = true;
       if (activeStream) {
         stopCamera(activeStream);
+        if (streamRef.current === activeStream) {
+          streamRef.current = null;
+        }
       }
     };
   }, [isOpen, mode, cleanupCamera]);
+
+  // Escape key closes the scanner modal cleanly
+  useEffect(() => {
+    if (!isOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        cleanupCamera();
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [isOpen, cleanupCamera, onClose]);
 
   // Master rAF loop — draws mirrored frames to the visible display canvas AND
   // runs biometric analysis. One loop replaces both the old stream-attach
@@ -181,75 +201,79 @@ export function FaceScannerModal({
     }
 
     let animId: number;
+    let lastAnalysisTime = 0;
+    const dctx = displayCanvas.getContext("2d");
 
     const loop = () => {
       if (isFinishedRef.current) return;
 
-      // ── 1. Draw the mirrored frame to the visible display canvas ──────────
+      // ── 1. Draw a lightweight mirrored preview (capped at 360px wide) ──────
       if (video.readyState >= 2 && video.videoWidth > 0 && video.videoHeight > 0) {
         const vw = video.videoWidth;
         const vh = video.videoHeight;
+        const scale = Math.min(1, 360 / vw);
+        const dw = Math.max(1, Math.round(vw * scale));
+        const dh = Math.max(1, Math.round(vh * scale));
 
-        if (displayCanvas.width !== vw || displayCanvas.height !== vh) {
-          displayCanvas.width = vw;
-          displayCanvas.height = vh;
+        if (displayCanvas.width !== dw || displayCanvas.height !== dh) {
+          displayCanvas.width = dw;
+          displayCanvas.height = dh;
         }
 
-        const dctx = displayCanvas.getContext("2d");
         if (dctx) {
-          // Mirror horizontally (selfie view)
           dctx.save();
-          dctx.translate(vw, 0);
+          dctx.translate(dw, 0);
           dctx.scale(-1, 1);
-          dctx.drawImage(video, 0, 0, vw, vh);
+          dctx.drawImage(video, 0, 0, dw, dh);
           dctx.restore();
         }
 
-        // ── 2. Run biometric analysis ───────────────────────────────────────
-        const res = processVideoFrame(video, analysisCanvas);
-
-        // Dark-feed detection (luminance < 10 = likely black feed)
-        if (res.luminance < 10) {
-          darkCountRef.current += 1;
-          if (darkCountRef.current > 25) {
-            setIsDarkFeed((prev) => (prev ? prev : true));
-          }
-        } else {
-          darkCountRef.current = 0;
-          setIsDarkFeed((prev) => (prev ? false : prev));
-        }
-
-        setFaceDetected(res.detected && res.isCentered);
-
+        // ── 2. Throttle biometric analysis to ~12 Hz so UI stays silky smooth ─
         const now = performance.now();
+        if (now - lastAnalysisTime >= 80) {
+          lastAnalysisTime = now;
+          const res = processVideoFrame(video, analysisCanvas);
 
-        if (res.detected && res.isCentered && res.descriptor) {
-          if (mode === "enroll") {
-            if (now - lastSampleTimeRef.current >= 90) {
-              lastSampleTimeRef.current = now;
-              collectedSamplesRef.current.push(res.descriptor);
-              const count = collectedSamplesRef.current.length;
-              const pct = Math.min(100, Math.round((count / 12) * 100));
-              setProgress(pct);
-              setStatusText(`Scanning facial geometry… (${pct}%)`);
-              if (count >= 12) {
-                isFinishedRef.current = true;
-                finishEnrollment();
-                return;
-              }
+          // Dark-feed detection (luminance < 10 = likely black feed)
+          if (res.luminance < 10) {
+            darkCountRef.current += 1;
+            if (darkCountRef.current > 12) {
+              setIsDarkFeed((prev) => (prev ? prev : true));
             }
           } else {
-            if (enrolledTemplateRef.current) {
+            darkCountRef.current = 0;
+            setIsDarkFeed((prev) => (prev ? false : prev));
+          }
+
+          const centeredAndDetected = res.detected && res.isCentered;
+          setFaceDetected((prev) => (prev === centeredAndDetected ? prev : centeredAndDetected));
+
+          if (centeredAndDetected && res.descriptor) {
+            if (mode === "enroll") {
+              if (now - lastSampleTimeRef.current >= 60) {
+                lastSampleTimeRef.current = now;
+                collectedSamplesRef.current.push(res.descriptor);
+                const count = collectedSamplesRef.current.length;
+                const pct = Math.min(100, Math.round((count / 6) * 100));
+                setProgress(pct);
+                setStatusText(`Scanning facial geometry… (${pct}%)`);
+                if (count >= 6) {
+                  isFinishedRef.current = true;
+                  finishEnrollment();
+                  return;
+                }
+              }
+            } else if (enrolledTemplateRef.current) {
               const enrolledVec = enrolledTemplateRef.current.descriptor;
               const sim = computeFaceSimilarity(res.descriptor, enrolledVec);
               if (sim >= 0.82) {
-                if (now - lastSampleTimeRef.current >= 80) {
+                if (now - lastSampleTimeRef.current >= 50) {
                   lastSampleTimeRef.current = now;
                   consecutiveMatchesRef.current += 1;
-                  const matchPct = Math.min(100, Math.round((consecutiveMatchesRef.current / 4) * 100));
+                  const matchPct = Math.min(100, Math.round((consecutiveMatchesRef.current / 2) * 100));
                   setProgress(matchPct);
                   setStatusText(`Verifying identity… (${Math.round(sim * 100)}% match)`);
-                  if (consecutiveMatchesRef.current >= 4) {
+                  if (consecutiveMatchesRef.current >= 2) {
                     isFinishedRef.current = true;
                     finishVerification();
                     return;
@@ -261,15 +285,15 @@ export function FaceScannerModal({
                 setStatusText("Face not recognized. Look directly at the camera.");
               }
             }
+          } else if (!res.detected) {
+            if (mode === "verify") {
+              consecutiveMatchesRef.current = 0;
+              setProgress(0);
+            }
+            setStatusText("Position face in the circle");
+          } else if (!res.isCentered) {
+            setStatusText("Center your face in the circle");
           }
-        } else if (!res.detected) {
-          if (mode === "verify") {
-            consecutiveMatchesRef.current = 0;
-            setProgress(0);
-          }
-          setStatusText("Position face in the circle");
-        } else if (!res.isCentered) {
-          setStatusText("Center your face in the circle");
         }
       } else {
         // Video not yet ready — kick play if stalled
@@ -296,6 +320,7 @@ export function FaceScannerModal({
       try {
         const { getWebcamStream } = await import("@/lib/faceId");
         const newStream = await getWebcamStream(deviceId);
+        streamRef.current = newStream;
         setStream(newStream);
         setStatusText(
           mode === "enroll"
@@ -321,6 +346,7 @@ export function FaceScannerModal({
     try {
       const { getWebcamStream } = await import("@/lib/faceId");
       const newStream = await getWebcamStream(activeCameraId || undefined);
+      streamRef.current = newStream;
       setStream(newStream);
       const devs = await getAvailableCameras();
       setCameras(devs);
@@ -404,23 +430,32 @@ export function FaceScannerModal({
       ? "Works with any laptop camera or webcam. Your biometric data is encrypted locally on this device."
       : "Glance at the camera to decrypt your vault and authorize autofill.");
 
-  const ringRadius = compact ? 58 : 96;
+  const ringRadius = compact ? 56 : 94;
   const ringCenter = compact ? 64 : 104;
+  const ringSize = ringCenter * 2;
   const ringStroke = compact ? 3 : 4;
   const ringCircumference = 2 * Math.PI * ringRadius;
 
   return (
-    <AnimatePresence>
-      <div className={`fixed inset-0 z-50 flex items-center justify-center p-3 bg-black/75 backdrop-blur-md`}>
-        <motion.div
-          initial={{ opacity: 0, scale: 0.94 }}
-          animate={{ opacity: 1, scale: 1 }}
-          exit={{ opacity: 0, scale: 0.94 }}
-          transition={{ duration: 0.2 }}
-          className={`w-full glass-card border border-[var(--border)] shadow-2xl bg-[var(--bg-elev)] text-[var(--text)] flex flex-col items-center text-center relative overflow-hidden ${
-            compact ? "max-w-[310px] p-3.5 rounded-2xl" : "max-w-sm p-6 rounded-3xl"
-          }`}
-        >
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-md"
+      role="dialog"
+      aria-modal="true"
+      aria-label={defaultTitle}
+      onClick={() => {
+        cleanupCamera();
+        onClose();
+      }}
+    >
+      <motion.div
+        initial={{ opacity: 0, scale: 0.94 }}
+        animate={{ opacity: 1, scale: 1 }}
+        transition={{ duration: 0.18, ease: "easeOut" }}
+        onClick={(e) => e.stopPropagation()}
+        className={`w-full glass-card border border-[var(--border)] shadow-2xl bg-[var(--bg-elev)] text-[var(--text)] flex flex-col items-center text-center relative overflow-hidden ${
+          compact ? "max-w-[310px] p-4 rounded-2xl" : "max-w-sm p-6 rounded-3xl"
+        }`}
+      >
           {/* Close button */}
           <button
             type="button"
@@ -437,13 +472,13 @@ export function FaceScannerModal({
           </button>
 
           {/* Title */}
-          <div className="flex items-center gap-2 mb-1">
-            <ScanFace className={`text-[var(--accent)] ${compact ? "w-4 h-4" : "w-5 h-5"}`} />
+          <div className="flex items-center gap-2 mb-1.5 pr-6 pl-6">
+            <ScanFace className={`text-[var(--accent)] shrink-0 ${compact ? "w-4 h-4" : "w-5 h-5"}`} />
             <h3 className={`font-bold text-[var(--text)] ${compact ? "text-sm" : "text-base"}`}>
               {defaultTitle}
             </h3>
           </div>
-          <p className={`text-[var(--text-dim)] max-w-[280px] leading-tight ${compact ? "text-[10px] mb-2" : "text-xs mb-4"}`}>
+          <p className={`text-[var(--text-dim)] max-w-[280px] leading-relaxed ${compact ? "text-[10px] mb-2" : "text-xs mb-4"}`}>
             {defaultDesc}
           </p>
 
@@ -452,9 +487,10 @@ export function FaceScannerModal({
 
           {/* Camera Scanner Viewport */}
           <div
-            className={`relative rounded-full overflow-hidden border-2 border-[var(--border)] bg-black flex items-center justify-center shadow-inner ${
+            className={`relative rounded-full overflow-hidden border-2 border-[var(--border)] bg-black flex items-center justify-center shadow-inner shrink-0 ${
               compact ? "w-32 h-32 my-1" : "w-52 h-52 my-2"
             }`}
+            style={{ clipPath: "circle(50% at 50% 50%)" }}
           >
             {cameraError ? (
               <div className="p-3 flex flex-col items-center justify-center gap-2 text-[var(--text)] text-center z-20">
@@ -491,26 +527,22 @@ export function FaceScannerModal({
               </motion.div>
             ) : (
               <>
-                {/* Hidden video element — decodes the stream but is never
-                    rendered visually. WebView2 on transparent Tauri windows
-                    silently drops <video> compositor layers; instead we draw
-                    each decoded frame into the visible displayCanvas below. */}
+                {/* Keep <video> mounted inside the visible circular viewport (never
+                    off-screen or opacity: 0) so Chromium/WebView2 never culls or
+                    suspends frame decoding. The mirrored canvas paints directly on top. */}
                 <video
                   ref={videoRef}
                   autoPlay
                   playsInline
                   muted
                   style={{
-                    // IMPORTANT: display:none suspends WebView2/Chromium video
-                    // decoding — ctx.drawImage() on a suspended decoder returns
-                    // black frames. Keep the element in the render tree by moving
-                    // it off-screen instead, so decoding stays active.
-                    position: "fixed",
-                    top: "-9999px",
-                    left: "-9999px",
-                    width: "1px",
-                    height: "1px",
-                    opacity: 0,
+                    position: "absolute",
+                    inset: 0,
+                    width: "100%",
+                    height: "100%",
+                    objectFit: "cover",
+                    transform: "scaleX(-1)",
+                    borderRadius: "50%",
                     pointerEvents: "none",
                   }}
                 />
@@ -526,13 +558,17 @@ export function FaceScannerModal({
                     height: "100%",
                     objectFit: "cover",
                     borderRadius: "50%",
+                    zIndex: 1,
                   }}
                 />
 
                 {/* Biometric Circular HUD Radar Overlay */}
                 <div className="absolute inset-0 pointer-events-none flex items-center justify-center z-10">
-                  {/* Outer Progress Ring SVG */}
-                  <svg className="w-full h-full transform -rotate-90">
+                  {/* Outer Progress Ring SVG (explicit viewBox keeps ring perfectly centered) */}
+                  <svg
+                    viewBox={`0 0 ${ringSize} ${ringSize}`}
+                    className="w-full h-full transform -rotate-90"
+                  >
                     <circle
                       cx={ringCenter}
                       cy={ringCenter}
@@ -540,7 +576,7 @@ export function FaceScannerModal({
                       stroke="currentColor"
                       strokeWidth={ringStroke}
                       fill="transparent"
-                      className="text-[var(--border)] opacity-30"
+                      className="text-[var(--border)] opacity-35"
                     />
                     <circle
                       cx={ringCenter}
@@ -554,7 +590,7 @@ export function FaceScannerModal({
                         ringCircumference * (1 - progress / 100)
                       }
                       strokeLinecap="round"
-                      className="text-[var(--accent)] transition-all duration-200"
+                      className="text-[var(--accent)] transition-all duration-150"
                     />
                   </svg>
 
@@ -581,7 +617,7 @@ export function FaceScannerModal({
             <motion.div
               initial={{ opacity: 0, y: -4 }}
               animate={{ opacity: 1, y: 0 }}
-              className="mt-1 px-3 py-1.5 rounded-xl bg-[var(--bg-hover)] border border-[var(--border)] text-[var(--text)] text-[11px] flex items-center gap-2 max-w-[280px] text-left leading-tight"
+              className="mt-2.5 px-3 py-2 rounded-xl bg-[var(--bg)] border border-[var(--border)] text-[var(--text)] text-[11px] flex items-center gap-2 max-w-[280px] text-left leading-snug"
             >
               <AlertCircle className="w-4 h-4 shrink-0 text-[var(--text)]" />
               <span>Camera feed is black. Check if your laptop webcam privacy shutter/slider is open!</span>
@@ -589,7 +625,7 @@ export function FaceScannerModal({
           )}
 
           {/* Status Feedback */}
-          <div className={`text-xs font-medium text-[var(--text)] flex items-center justify-center ${compact ? "mt-1.5 h-5 text-[11px]" : "mt-2.5 h-6"}`}>
+          <div className={`font-medium text-[var(--text)] flex items-center justify-center leading-snug px-2 ${compact ? "mt-2 min-h-[20px] text-[11px]" : "mt-3 min-h-[24px] text-xs"}`}>
             {isSuccess ? (
               <span className="text-[var(--success)] flex items-center gap-1.5 font-semibold">
                 <Check className={compact ? "w-3.5 h-3.5" : "w-4 h-4"} />
@@ -598,9 +634,9 @@ export function FaceScannerModal({
             ) : (
               <span className="text-[var(--text-dim)] flex items-center gap-1.5">
                 {faceDetected ? (
-                  <span className="w-2 h-2 rounded-full bg-[var(--success)] animate-pulse" />
+                  <span className="w-2 h-2 rounded-full bg-[var(--success)] animate-pulse shrink-0" />
                 ) : (
-                  <RefreshCw className={`animate-spin text-[var(--accent)] ${compact ? "w-2.5 h-2.5" : "w-3 h-3"}`} />
+                  <RefreshCw className={`animate-spin text-[var(--accent)] shrink-0 ${compact ? "w-2.5 h-2.5" : "w-3 h-3"}`} />
                 )}
                 <span>{statusText}</span>
               </span>
@@ -609,9 +645,9 @@ export function FaceScannerModal({
 
           {/* Camera Controls (Switch / Refresh) */}
           {!isSuccess && (
-            <div className="mt-2 flex items-center justify-center gap-2">
+            <div className="mt-2.5 flex items-center justify-center gap-2">
               {cameras.length > 1 ? (
-                <div className="flex items-center gap-1.5 bg-[var(--bg-card)] border border-[var(--border)] px-2.5 py-1 rounded-xl shadow-sm">
+                <div className="flex items-center gap-1.5 bg-[var(--bg)] border border-[var(--border)] px-3 py-1.5 rounded-xl shadow-sm">
                   <Camera className="w-3.5 h-3.5 text-[var(--accent)] shrink-0" />
                   <select
                     value={activeCameraId}
@@ -634,7 +670,7 @@ export function FaceScannerModal({
                 <button
                   type="button"
                   onClick={restartCamera}
-                  className="text-[10px] text-[var(--text-dim)] hover:text-[var(--text)] flex items-center gap-1 transition px-2.5 py-1 rounded-xl border border-[var(--border)] bg-[var(--bg-card)] cursor-pointer"
+                  className="text-[11px] text-[var(--text-dim)] hover:text-[var(--text)] flex items-center gap-1.5 transition px-3 py-1.5 rounded-xl border border-[var(--border)] bg-[var(--bg)] hover:bg-[var(--bg-hover)] cursor-pointer"
                   title="Reconnect webcam"
                 >
                   <RefreshCw className="w-3 h-3 text-[var(--accent)]" />
@@ -645,7 +681,7 @@ export function FaceScannerModal({
           )}
 
           {/* Fallback Cancel button */}
-          <div className={`w-full flex items-center justify-center ${compact ? "mt-2" : "mt-4"}`}>
+          <div className={`w-full flex items-center justify-center ${compact ? "mt-2.5" : "mt-4"}`}>
             <button
               type="button"
               onClick={() => {
@@ -657,8 +693,7 @@ export function FaceScannerModal({
               {mode === "enroll" ? "Cancel" : "Use Master Password or PIN instead"}
             </button>
           </div>
-        </motion.div>
-      </div>
-    </AnimatePresence>
+      </motion.div>
+    </div>
   );
 }

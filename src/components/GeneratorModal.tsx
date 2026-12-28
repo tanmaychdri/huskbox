@@ -55,6 +55,18 @@ export function GeneratorModal({ isOpen, onClose, onApply }: GeneratorModalProps
     }
   }, [isOpen, generate]);
 
+  useEffect(() => {
+    if (!isOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.stopPropagation();
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [isOpen, onClose]);
+
   const handleCopy = async () => {
     if (!password) return;
     try {

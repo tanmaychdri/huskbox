@@ -10,7 +10,7 @@
 import { useState, useEffect, useCallback, useRef } from "react";
 import { useNavigate } from "react-router-dom";
 import { motion, AnimatePresence } from "framer-motion";
-import { Lock, Shield, KeyRound, Eye, EyeOff, Fingerprint, Delete, ArrowRight, AlertCircle, ShieldAlert, ScanFace } from "lucide-react";
+import { Shield, KeyRound, Eye, EyeOff, Fingerprint, Delete, ArrowRight, AlertCircle, ShieldAlert, ScanFace } from "lucide-react";
 import { vaultUnlockMaster, vaultUnlockPin, vaultHasPin, vaultReset, vaultHasFaceId } from "@/lib/tauri";
 import { useVaultStore } from "@/stores/vault";
 import { FaceScannerModal } from "@/components/FaceScannerModal";
@@ -226,13 +226,8 @@ export function UnlockPage() {
       >
         {/* App Logo & Lock Header */}
         <div className="flex flex-col items-center text-center mb-6">
-          <div className="relative mb-3">
-            <div className="w-16 h-16 rounded-2xl bg-[var(--bg-elev)] border border-[var(--border)] flex items-center justify-center shadow-lg">
-              <HuskLogo size={42} color="var(--accent)" tight />
-            </div>
-            <div className="absolute -bottom-1 -right-1 w-6 h-6 rounded-full bg-[var(--bg-elev)] border border-[var(--border)] flex items-center justify-center shadow-sm">
-              <Lock className="w-3.5 h-3.5 text-[var(--accent)]" />
-            </div>
+          <div className="mb-3">
+            <HuskLogo size={48} color="var(--text)" tight />
           </div>
           <h1 className="text-xl font-bold tracking-tight text-[var(--text)]">
             HuskBox

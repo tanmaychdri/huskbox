@@ -17,7 +17,9 @@ use zeroize::Zeroize;
 use crate::error::AppError;
 use crate::crypto::aead::{encrypt_str, decrypt_str};
 use super::migrations::run_migrations;
-use super::model::{Entry, EntryDraft, EntryListItem, EntryType, TrashEntryItem};
+use super::model::{
+    Entry, EntryDraft, EntryListItem, EntryType, PasswordHistoryItem, TrashEntryItem,
+};
 
 const MAX_PASSWORD_HISTORY: usize = 5;
 
@@ -484,6 +486,90 @@ impl VaultStore {
         })
     }
 
+    // ── Password history ─────────────────────────────────────────────────
+
+    /// List password history metadata for an entry (most recent first, no secrets).
+    pub fn entry_get_history(&self, id: &Uuid) -> Result<Vec<PasswordHistoryItem>, AppError> {
+        self.require_open()?;
+        self.with_conn(|conn| {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT id, changed_at
+                     FROM password_history
+                     WHERE entry_id = ?1
+                     ORDER BY changed_at DESC, id DESC",
+                )
+                .map_err(AppError::Database)?;
+
+            let rows = stmt
+                .query_map(params![id.to_string()], |row| {
+                    let hid: i64 = row.get(0)?;
+                    let changed_str: String = row.get(1)?;
+                    Ok(PasswordHistoryItem {
+                        id: hid,
+                        changed_at: changed_str.parse().unwrap_or_else(|_| Utc::now()),
+                    })
+                })
+                .map_err(AppError::Database)?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(AppError::Database)?;
+            Ok(rows)
+        })
+    }
+
+    /// Decrypt and return a historical password for an entry.
+    pub fn entry_reveal_history_password(
+        &self,
+        id: &Uuid,
+        history_id: i64,
+    ) -> Result<String, AppError> {
+        self.require_open()?;
+        let field_key = zeroize::Zeroizing::new(self.get_field_key()?);
+        let enc: String = self.with_conn(|conn| {
+            conn.query_row(
+                "SELECT password_enc FROM password_history WHERE id = ?1 AND entry_id = ?2",
+                params![history_id, id.to_string()],
+                |row| row.get(0),
+            )
+            .map_err(|e| match e {
+                rusqlite::Error::QueryReturnedNoRows => AppError::EntryNotFound(id.to_string()),
+                other => AppError::Database(other),
+            })
+        })?;
+        decrypt_str(&field_key, &enc)
+    }
+
+    /// Restore a historical password as the entry's current password (saving the current one to history).
+    pub fn entry_restore_history_password(
+        &self,
+        id: &Uuid,
+        history_id: i64,
+    ) -> Result<(), AppError> {
+        self.require_open()?;
+        let field_key = zeroize::Zeroizing::new(self.get_field_key()?);
+        let mut old_pw =
+            zeroize::Zeroizing::new(self.entry_reveal_history_password(id, history_id)?);
+
+        self.push_password_history(id, &field_key)?;
+        let new_enc = encrypt_str(&field_key, &old_pw)?;
+        old_pw.zeroize();
+        let now = Utc::now().to_rfc3339();
+
+        self.with_conn(|conn| {
+            let affected = conn
+                .execute(
+                    "UPDATE entries SET password_enc = ?1, updated_at = ?2 WHERE id = ?3",
+                    params![new_enc, now, id.to_string()],
+                )
+                .map_err(AppError::Database)?;
+            if affected == 0 {
+                return Err(AppError::EntryNotFound(id.to_string()));
+            }
+            tracing::info!("Password restored from history");
+            Ok(())
+        })
+    }
+
     /// Permanently delete all login entries (or all entries if `logins_only` is false).
     /// Vault encryption keys, PIN, Face ID, and settings remain intact.
     pub fn entries_purge(&self, logins_only: bool) -> Result<usize, AppError> {
@@ -707,6 +793,39 @@ mod tests {
         store.entry_delete_permanent(&id1).unwrap();
         assert!(store.entries_list_trash().unwrap().is_empty());
         assert!(store.entries_list(None).unwrap().is_empty());
+
+        store.lock();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_password_history_list_reveal_and_restore() {
+        let dir = std::env::temp_dir().join(format!("huskbox_history_test_{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = VaultStore::new(dir.join("vault.db"));
+        store.create(&[0x99u8; 32], "{}").unwrap();
+
+        let id = store.entry_save(&make_draft(EntryType::Login, "GitHub")).unwrap();
+        let mut updated = make_draft(EntryType::Login, "GitHub");
+        updated.id = Some(id);
+        updated.password = Some("new-secret-2".to_string());
+        store.entry_save(&updated).unwrap();
+
+        let history = store.entry_get_history(&id).unwrap();
+        assert_eq!(history.len(), 1);
+        assert_eq!(
+            store
+                .entry_reveal_history_password(&id, history[0].id)
+                .unwrap(),
+            "secret"
+        );
+
+        store
+            .entry_restore_history_password(&id, history[0].id)
+            .unwrap();
+        assert_eq!(store.entry_reveal_password(&id).unwrap(), "secret");
+        let history_after = store.entry_get_history(&id).unwrap();
+        assert_eq!(history_after.len(), 2);
 
         store.lock();
         let _ = std::fs::remove_dir_all(&dir);

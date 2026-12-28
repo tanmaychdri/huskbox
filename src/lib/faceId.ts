@@ -87,20 +87,21 @@ export async function getWebcamStream(deviceId?: string): Promise<MediaStream> {
     }
   }
 
-  // Initial stream request with native camera preferences
+  // Request a fast, lightweight 640x480 stream first (avoids slow 1080p FHD negotiation).
   let stream: MediaStream;
   try {
-    stream = await navigator.mediaDevices.getUserMedia({
-      video: true,
-      audio: false,
-    });
-  } catch (err) {
-    console.warn("Basic video constraint failed, trying ideal 640x480:", err);
     stream = await navigator.mediaDevices.getUserMedia({
       video: {
         width: { ideal: 640 },
         height: { ideal: 480 },
+        frameRate: { ideal: 30 },
       },
+      audio: false,
+    });
+  } catch (err) {
+    console.warn("640x480 video constraint failed, falling back to basic video:", err);
+    stream = await navigator.mediaDevices.getUserMedia({
+      video: true,
       audio: false,
     });
   }

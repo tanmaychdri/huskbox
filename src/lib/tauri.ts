@@ -114,6 +114,34 @@ export interface ExportSummary {
   exported_count: number;
 }
 
+export interface HealthIssueItem {
+  id: string;
+  title: string;
+  username?: string;
+  reason: string;
+}
+
+export interface ReusedPasswordGroup {
+  count: number;
+  items: HealthIssueItem[];
+}
+
+export interface HealthAuditReport {
+  score: number;
+  total_logins: number;
+  weak: HealthIssueItem[];
+  reused_groups: ReusedPasswordGroup[];
+  reused_count: number;
+  stale: HealthIssueItem[];
+  empty: HealthIssueItem[];
+  insecure_urls: HealthIssueItem[];
+}
+
+export interface PasswordHistoryItem {
+  id: number;
+  changed_at: string;
+}
+
 // ── Vault ──────────────────────────────────────────────────────────────────────
 
 export const vaultExists = () => invoke<boolean>("vault_exists");
@@ -195,6 +223,20 @@ export const entryDeletePermanent = (id: string) =>
 
 export const entriesEmptyTrash = () =>
   invoke<number>("entries_empty_trash");
+
+// ── Health & Password History ──────────────────────────────────────────────────
+
+export const vaultHealthAudit = () =>
+  invoke<HealthAuditReport>("vault_health_audit");
+
+export const entryGetHistory = (id: string) =>
+  invoke<PasswordHistoryItem[]>("entry_get_history", { id });
+
+export const entryRevealHistory = (id: string, historyId: number) =>
+  invoke<string>("entry_reveal_history", { id, historyId });
+
+export const entryRestoreHistory = (id: string, historyId: number) =>
+  invoke<void>("entry_restore_history", { id, historyId });
 
 // ── CSV Import ─────────────────────────────────────────────────────────────────
 

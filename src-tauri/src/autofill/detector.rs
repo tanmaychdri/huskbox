@@ -27,7 +27,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     MSG, PM_NOREMOVE, PM_REMOVE, WM_HOTKEY,
 };
 
-#[derive(Clone, Debug, serde::Serialize)]
+#[derive(Clone, Debug, Default, serde::Serialize)]
 pub struct AutofillContext {
     pub target_hwnd: isize,
     pub process_name: String,
@@ -37,21 +37,14 @@ pub struct AutofillContext {
     pub timestamp_ms: u64,
 }
 
-impl Default for AutofillContext {
-    fn default() -> Self {
-        Self {
-            target_hwnd: 0,
-            process_name: String::new(),
-            window_title: String::new(),
-            is_browser: false,
-            domain_hint: String::new(),
-            timestamp_ms: 0,
-        }
-    }
-}
-
 pub struct DetectorState {
     pub current_context: Mutex<Option<AutofillContext>>,
+}
+
+impl Default for DetectorState {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl DetectorState {
@@ -236,7 +229,7 @@ fn get_active_window_info() -> (isize, String, String, bool, String) {
                 QueryFullProcessImageNameW(handle, PROCESS_NAME_FORMAT(0), windows::core::PWSTR(img_buf.as_mut_ptr()), &mut img_len)
             }.is_ok() {
                 let full_path = String::from_utf16_lossy(&img_buf[..img_len as usize]);
-                if let Some(name) = full_path.split('\\').last() {
+                if let Some(name) = full_path.split('\\').next_back() {
                     process_name = name.to_lowercase();
                 }
             }
@@ -330,7 +323,12 @@ fn show_popup(app: &AppHandle, detector_state: &Arc<DetectorState>, x: i32, y: i
         // Clamp coordinates within screen bounds
         let px = x.max(10);
         let py = y.max(10);
+        let _ = popup.set_decorations(false);
         let _ = popup.set_position(PhysicalPosition::new(px, py));
+        if let Some(state) = app.try_state::<crate::commands::AppState>() {
+            let protected = state.settings.load().capture_protection;
+            let _ = popup.set_content_protected(protected);
+        }
         let _ = popup.show();
         if should_focus {
             let _ = popup.set_focus();
