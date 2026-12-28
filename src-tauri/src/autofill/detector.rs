@@ -303,6 +303,13 @@ fn show_popup(app: &AppHandle, detector_state: &Arc<DetectorState>, x: i32, y: i
         return;
     }
 
+    // Respect user-configured autofill exclusions (domains / apps)
+    if let Some(state) = app.try_state::<crate::commands::AppState>() {
+        if state.vault.is_excluded(&process_name, &domain_hint) {
+            return;
+        }
+    }
+
     let context = AutofillContext {
         target_hwnd: hwnd,
         process_name,

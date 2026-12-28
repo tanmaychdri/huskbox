@@ -11,7 +11,7 @@ import { useState, useEffect, useCallback, useRef } from "react";
 import { useNavigate } from "react-router-dom";
 import { motion, AnimatePresence } from "framer-motion";
 import { Shield, KeyRound, Eye, EyeOff, Fingerprint, Delete, ArrowRight, AlertCircle, ShieldAlert, ScanFace } from "lucide-react";
-import { vaultUnlockMaster, vaultUnlockPin, vaultHasPin, vaultReset, vaultHasFaceId } from "@/lib/tauri";
+import { vaultUnlockMaster, vaultUnlockRecovery, vaultUnlockPin, vaultHasPin, vaultReset, vaultHasFaceId } from "@/lib/tauri";
 import { useVaultStore } from "@/stores/vault";
 import { FaceScannerModal } from "@/components/FaceScannerModal";
 import { HuskLogo } from "@/components/HuskLogo";
@@ -20,12 +20,14 @@ export function UnlockPage() {
   const navigate = useNavigate();
   const { setStatus, helloAvailable } = useVaultStore();
 
-  const [mode, setMode] = useState<"pin" | "master">("pin");
+  const [mode, setMode] = useState<"pin" | "master" | "recovery">("pin");
   const [hasPin, setHasPin] = useState<boolean | null>(null);
   const [hasFaceId, setHasFaceId] = useState<boolean>(false);
   const [faceModalOpen, setFaceModalOpen] = useState(false);
   const [pin, setPin] = useState<string>("");
   const [masterPassword, setMasterPassword] = useState("");
+  const [recoveryKeyInput, setRecoveryKeyInput] = useState("");
+  const [newMasterAfterRecovery, setNewMasterAfterRecovery] = useState("");
   const [showMaster, setShowMaster] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string>("");
@@ -95,6 +97,34 @@ export function UnlockPage() {
       setLoading(false);
     }
   }, [masterPassword, setStatus, navigate, triggerShake]);
+
+  // Recovery key unlock & master password reset handler
+  const handleRecoveryUnlock = useCallback(async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    if (!recoveryKeyInput.trim()) {
+      triggerShake("Enter your recovery key");
+      return;
+    }
+    if (newMasterAfterRecovery.length < 8) {
+      triggerShake("New master password must be at least 8 characters");
+      return;
+    }
+
+    setLoading(true);
+    setError("");
+    try {
+      await vaultUnlockRecovery(recoveryKeyInput.trim(), newMasterAfterRecovery);
+      setRecoveryKeyInput("");
+      setNewMasterAfterRecovery("");
+      setStatus("unlocked");
+      navigate("/vault");
+    } catch (err: unknown) {
+      const msg = typeof err === "string" ? err : (err as Error)?.message || "Invalid recovery key";
+      triggerShake(msg);
+    } finally {
+      setLoading(false);
+    }
+  }, [recoveryKeyInput, newMasterAfterRecovery, setStatus, navigate, triggerShake]);
 
   // Reset vault handler
   const handleResetVault = useCallback(async () => {
@@ -260,8 +290,68 @@ export function UnlockPage() {
           )}
         </AnimatePresence>
 
-        {/* Mode 1: PIN Pad */}
-        {mode === "pin" ? (
+        {/* Mode 3: Recovery Key Unlock & Password Reset */}
+        {mode === "recovery" ? (
+          <form onSubmit={handleRecoveryUnlock} className="flex flex-col gap-3.5">
+            <p className="text-xs text-[var(--text-dim)] leading-relaxed">
+              Enter your 256-bit recovery key and choose a new master password to regain access to your vault.
+            </p>
+            <div className="flex flex-col gap-1.5">
+              <label htmlFor="recovery-key-input" className="text-[11px] font-medium text-[var(--text-dim)]">
+                Recovery Key
+              </label>
+              <textarea
+                id="recovery-key-input"
+                rows={2}
+                value={recoveryKeyInput}
+                onChange={(e) => setRecoveryKeyInput(e.target.value)}
+                placeholder="XXXX-XXXX-XXXX-XXXX-..."
+                spellCheck={false}
+                className="w-full px-3 py-2 rounded-xl bg-[var(--bg)] border border-[var(--border)] text-xs font-mono text-[var(--text)] focus:outline-none focus:border-[var(--accent)] resize-none"
+              />
+            </div>
+            <div className="flex flex-col gap-1.5">
+              <label htmlFor="recovery-new-master" className="text-[11px] font-medium text-[var(--text-dim)]">
+                New Master Password (min 8 chars)
+              </label>
+              <input
+                id="recovery-new-master"
+                type="password"
+                value={newMasterAfterRecovery}
+                onChange={(e) => setNewMasterAfterRecovery(e.target.value)}
+                placeholder="Choose a strong new password"
+                className="w-full px-3 py-2 rounded-xl bg-[var(--bg)] border border-[var(--border)] text-xs text-[var(--text)] focus:outline-none focus:border-[var(--accent)]"
+              />
+            </div>
+            <button
+              type="submit"
+              disabled={loading || !recoveryKeyInput.trim() || newMasterAfterRecovery.length < 8}
+              className="hb-btn hb-btn-primary w-full py-2.5 text-xs font-semibold flex items-center justify-center gap-2 cursor-pointer disabled:opacity-40"
+            >
+              <span>{loading ? "Recovering…" : "Unlock & Reset Password"}</span>
+              <ArrowRight className="w-4 h-4" />
+            </button>
+            <div className="flex justify-between items-center mt-1">
+              <button
+                type="button"
+                onClick={() => {
+                  setMode("master");
+                  setError("");
+                }}
+                className="text-xs text-[var(--text-dim)] hover:text-[var(--text)] transition cursor-pointer"
+              >
+                ← Back to Master Password
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowResetModal(true)}
+                className="text-xs text-[var(--text-dim)] hover:text-[var(--text)] transition cursor-pointer"
+              >
+                Reset vault
+              </button>
+            </div>
+          </form>
+        ) : mode === "pin" ? (
           <div className="flex flex-col items-center">
             {/* 6 PIN Dots */}
             <div className="flex items-center justify-center gap-3 my-4">
@@ -458,7 +548,10 @@ export function UnlockPage() {
 
               <button
                 type="button"
-                onClick={() => setShowResetModal(true)}
+                onClick={() => {
+                  setError("");
+                  setMode("recovery");
+                }}
                 className="text-xs text-[var(--text-dim)] hover:text-[var(--text)] transition cursor-pointer"
               >
                 Forgot password?

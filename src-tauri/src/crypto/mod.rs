@@ -4,6 +4,7 @@ pub mod kdf;
 pub mod keywrap;
 pub mod rng;
 pub mod recovery;
+pub mod wordlist;
 
 pub use aead::{encrypt, decrypt, EncryptedBlob};
 pub use kdf::{derive_key_from_password, KdfParams, benchmark_kdf};

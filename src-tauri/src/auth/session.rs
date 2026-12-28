@@ -11,6 +11,7 @@ pub enum UnlockMethod {
     MasterPassword,
     Pin,
     WindowsHello,
+    RecoveryKey,
 }
 
 struct SessionInner {

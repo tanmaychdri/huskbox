@@ -21,11 +21,12 @@ use crate::vault::{
     ImportSummary, VaultStore, export_csv_to_dir, import_csv_into_store, preview_csv,
     run_health_audit,
 };
-use crate::vault::model::{EntryListItem, PasswordHistoryItem, TrashEntryItem};
+use crate::vault::model::{EntryListItem, ExclusionRule, PasswordHistoryItem, TrashEntryItem};
 use crate::auth::{HelloAuth, SessionState};
 use crate::auth::session::UnlockMethod;
-use crate::settings::{AppSettings, SettingsStore};
+use crate::settings::{AppSettings, SettingsStore, atomic_write};
 use crate::crypto::aead::EncryptedBlob;
+use secrecy::{ExposeSecret, SecretString};
 
 use crate::auth::PinAuth;
 
@@ -48,11 +49,12 @@ impl AppState {
     pub fn new(data_dir: PathBuf) -> Self {
         let vault_path = data_dir.join("vault.db");
         let settings_path = data_dir.join("settings.json");
+        let lockout_path = data_dir.join("lockout.json");
         Self {
             vault: VaultStore::new(vault_path),
             session: SessionState::new(),
             hello: HelloAuth::new(),
-            pin_auth: PinAuth::new(),
+            pin_auth: PinAuth::with_path(lockout_path),
             settings: SettingsStore::new(settings_path),
             master_wrapped_key: Mutex::new(None),
             master_kdf_params: Mutex::new(None),
@@ -66,8 +68,7 @@ impl AppState {
 
     fn save_keys(&self, keys: &KeysFile) -> Result<(), AppError> {
         let json = serde_json::to_string_pretty(keys)?;
-        std::fs::write(self.keys_path(), json)?;
-        Ok(())
+        atomic_write(&self.keys_path(), json.as_bytes())
     }
 
     fn load_keys(&self) -> Result<KeysFile, AppError> {
@@ -80,16 +81,81 @@ impl AppState {
         let path = self.data_dir.join("device_secret.bin");
         if path.exists() {
             let bytes = std::fs::read(&path)?;
+            if let Ok(plain) = dpapi_unprotect(&bytes) {
+                if plain.len() == 32 {
+                    let mut secret = [0u8; 32];
+                    secret.copy_from_slice(&plain);
+                    return Ok(secret);
+                }
+            }
+            // Seamless one-time migration for legacy raw 32-byte device_secret.bin
             if bytes.len() == 32 {
                 let mut secret = [0u8; 32];
                 secret.copy_from_slice(&bytes);
+                if let Ok(protected) = dpapi_protect(&secret) {
+                    let _ = atomic_write(&path, &protected);
+                    tracing::info!("Migrated device secret to Windows DPAPI protection");
+                }
                 return Ok(secret);
             }
         }
         let secret = crate::crypto::rng::random_key_256()?;
-        std::fs::write(&path, secret)?;
+        let protected = dpapi_protect(&secret)?;
+        atomic_write(&path, &protected)?;
         Ok(secret)
     }
+}
+
+#[cfg(windows)]
+fn dpapi_protect(data: &[u8]) -> Result<Vec<u8>, AppError> {
+    use windows::Win32::Foundation::LocalFree;
+    use windows::Win32::Foundation::HLOCAL;
+    use windows::Win32::Security::Cryptography::{CryptProtectData, CRYPT_INTEGER_BLOB};
+
+    let input = CRYPT_INTEGER_BLOB {
+        cbData: data.len() as u32,
+        pbData: data.as_ptr() as *mut u8,
+    };
+    let mut output = CRYPT_INTEGER_BLOB::default();
+    unsafe {
+        CryptProtectData(&input, None, None, None, None, 0, &mut output)
+            .map_err(|e| AppError::Crypto(format!("DPAPI protect failed: {e}")))?;
+        let slice = std::slice::from_raw_parts(output.pbData, output.cbData as usize);
+        let result = slice.to_vec();
+        let _ = LocalFree(HLOCAL(output.pbData as *mut core::ffi::c_void));
+        Ok(result)
+    }
+}
+
+#[cfg(windows)]
+fn dpapi_unprotect(data: &[u8]) -> Result<Vec<u8>, AppError> {
+    use windows::Win32::Foundation::LocalFree;
+    use windows::Win32::Foundation::HLOCAL;
+    use windows::Win32::Security::Cryptography::{CryptUnprotectData, CRYPT_INTEGER_BLOB};
+
+    let input = CRYPT_INTEGER_BLOB {
+        cbData: data.len() as u32,
+        pbData: data.as_ptr() as *mut u8,
+    };
+    let mut output = CRYPT_INTEGER_BLOB::default();
+    unsafe {
+        CryptUnprotectData(&input, None, None, None, None, 0, &mut output)
+            .map_err(|e| AppError::Crypto(format!("DPAPI unprotect failed: {e}")))?;
+        let slice = std::slice::from_raw_parts(output.pbData, output.cbData as usize);
+        let result = slice.to_vec();
+        let _ = LocalFree(HLOCAL(output.pbData as *mut core::ffi::c_void));
+        Ok(result)
+    }
+}
+
+#[cfg(not(windows))]
+fn dpapi_protect(data: &[u8]) -> Result<Vec<u8>, AppError> {
+    Ok(data.to_vec())
+}
+
+#[cfg(not(windows))]
+fn dpapi_unprotect(data: &[u8]) -> Result<Vec<u8>, AppError> {
+    Ok(data.to_vec())
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -221,10 +287,11 @@ pub async fn vault_unlock_master(
 ) -> Result<(), String> {
     use zeroize::Zeroize;
 
+    let master_pw = SecretString::new(master_password);
     let keys = state.load_keys().map_err(|e| e.to_string())?;
 
     let mut master_key = derive_key_from_password(
-        master_password.as_bytes(),
+        master_pw.expose_secret().as_bytes(),
         &keys.master_kdf_params,
     )
     .map_err(|e| e.to_string())?;
@@ -234,9 +301,105 @@ pub async fn vault_unlock_master(
     master_key.zeroize();
 
     state.vault.open(&vault_key).map_err(|e| e.to_string())?;
+    state.pin_auth.reset_lockout();
     state.session.set_unlocked(vault_key, UnlockMethod::MasterPassword);
 
     tracing::info!("Vault unlocked with master password");
+    Ok(())
+}
+
+/// Unlock vault using the 256-bit recovery key and set a new master password.
+#[tauri::command]
+pub async fn vault_unlock_recovery(
+    recovery_key: String,
+    new_master_password: String,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    use zeroize::Zeroize;
+    use crate::crypto::recovery::recovery_key_to_bytes;
+
+    if new_master_password.len() < 8 {
+        return Err("New master password must be at least 8 characters".to_string());
+    }
+
+    let recovery_secret = SecretString::new(recovery_key);
+    let new_pw = SecretString::new(new_master_password);
+    let mut keys = state.load_keys().map_err(|e| e.to_string())?;
+
+    let mut rec_bytes = recovery_key_to_bytes(recovery_secret.expose_secret())
+        .map_err(|e| e.to_string())?;
+    let vault_key = unwrap_key(&keys.recovery_wrapped_vault_key, &rec_bytes)
+        .map_err(|_| "Recovery key does not match this vault".to_string())?;
+    rec_bytes.zeroize();
+
+    // Re-wrap vault key with the new master password (no entry re-encryption needed).
+    let new_kdf = KdfParams::benchmarked().map_err(|e| e.to_string())?;
+    let mut new_master_key = derive_key_from_password(new_pw.expose_secret().as_bytes(), &new_kdf)
+        .map_err(|e| e.to_string())?;
+    let new_wrapped = wrap_key(&vault_key, &new_master_key).map_err(|e| e.to_string())?;
+    new_master_key.zeroize();
+
+    keys.master_kdf_params = new_kdf;
+    keys.master_wrapped_vault_key = new_wrapped;
+    state.save_keys(&keys).map_err(|e| e.to_string())?;
+
+    state.vault.open(&vault_key).map_err(|e| e.to_string())?;
+    state.pin_auth.reset_lockout();
+    state.session.set_unlocked(vault_key, UnlockMethod::RecoveryKey);
+
+    tracing::info!("Vault unlocked and master password reset via recovery key");
+    Ok(())
+}
+
+/// Change the master password for an unlocked vault (re-wraps vault key only).
+#[tauri::command]
+pub async fn vault_change_master_password(
+    current_password: String,
+    new_password: String,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    use zeroize::Zeroize;
+
+    if new_password.len() < 8 {
+        return Err("New master password must be at least 8 characters".to_string());
+    }
+
+    let cur_pw = SecretString::new(current_password);
+    let nxt_pw = SecretString::new(new_password);
+    let mut keys = state.load_keys().map_err(|e| e.to_string())?;
+
+    let mut cur_key =
+        derive_key_from_password(cur_pw.expose_secret().as_bytes(), &keys.master_kdf_params)
+            .map_err(|e| e.to_string())?;
+    let mut vault_key = unwrap_key(&keys.master_wrapped_vault_key, &cur_key)
+        .map_err(|_| "Current master password is incorrect".to_string())?;
+    cur_key.zeroize();
+
+    let new_kdf = KdfParams::benchmarked().map_err(|e| e.to_string())?;
+    let mut new_key = derive_key_from_password(nxt_pw.expose_secret().as_bytes(), &new_kdf)
+        .map_err(|e| e.to_string())?;
+    let new_wrapped = wrap_key(&vault_key, &new_key).map_err(|e| e.to_string())?;
+    new_key.zeroize();
+    vault_key.zeroize();
+
+    keys.master_kdf_params = new_kdf;
+    keys.master_wrapped_vault_key = new_wrapped;
+    state.save_keys(&keys).map_err(|e| e.to_string())?;
+
+    tracing::info!("Master password updated successfully");
+    Ok(())
+}
+
+/// Remove/disable PIN unlock for the currently unlocked vault.
+#[tauri::command]
+pub fn vault_remove_pin(state: State<AppState>) -> Result<(), String> {
+    let _vault_key = state.session.get_vault_key().map_err(|e| e.to_string())?;
+    let mut keys = state.load_keys().map_err(|e| e.to_string())?;
+    keys.pin_kdf_params = None;
+    keys.pin_wrapped_vault_key = None;
+    state.save_keys(&keys).map_err(|e| e.to_string())?;
+    state.pin_auth.reset_lockout();
+    tracing::info!("PIN unlock removed from vault");
     Ok(())
 }
 
@@ -541,6 +704,30 @@ pub fn entry_restore_history(
         .map_err(|e| e.to_string())
 }
 
+// ── Autofill exclusion commands ──────────────────────────────────────────────
+
+#[tauri::command]
+pub fn exclusions_list(state: State<AppState>) -> Result<Vec<ExclusionRule>, String> {
+    state.vault.exclusions_list().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn exclusion_add(
+    pattern: String,
+    kind: String,
+    state: State<AppState>,
+) -> Result<ExclusionRule, String> {
+    state
+        .vault
+        .exclusion_add(&pattern, &kind)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn exclusion_remove(id: i64, state: State<AppState>) -> Result<(), String> {
+    state.vault.exclusion_remove(id).map_err(|e| e.to_string())
+}
+
 /// Preview a browser-exported CSV file without returning plaintext passwords.
 #[tauri::command]
 pub fn vault_preview_csv(
@@ -613,17 +800,23 @@ pub fn generator_generate(opts: GeneratorOptions) -> Result<String, String> {
     use crate::crypto::rng::random_bytes;
 
     if opts.passphrase {
-        // Simple passphrase: random words from a tiny built-in wordlist
-        // M8 will expand this with a proper EFF word list
-        let words = ["correct", "horse", "battery", "staple", "vault", "cloud",
-                      "river", "stone", "flame", "bright", "swift", "calm",
-                      "lunar", "frost", "amber", "cedar", "delta", "echo"];
+        use crate::crypto::wordlist::PASSPHRASE_WORDS;
         let count = opts.word_count.unwrap_or(4).clamp(3, 8);
-        let random = random_bytes(count).map_err(|e| e.to_string())?;
-        let passphrase: Vec<&str> = random
-            .iter()
-            .map(|&b| words[b as usize % words.len()])
-            .collect();
+        let word_len = PASSPHRASE_WORDS.len() as u16;
+        let limit = u16::MAX - (u16::MAX % word_len);
+        let mut passphrase: Vec<&str> = Vec::with_capacity(count);
+        while passphrase.len() < count {
+            let random = random_bytes((count - passphrase.len()) * 4).map_err(|e| e.to_string())?;
+            for pair in random.as_chunks::<2>().0 {
+                let val = u16::from_le_bytes(*pair);
+                if val < limit {
+                    passphrase.push(PASSPHRASE_WORDS[(val % word_len) as usize]);
+                    if passphrase.len() == count {
+                        break;
+                    }
+                }
+            }
+        }
         return Ok(passphrase.join("-"));
     }
 

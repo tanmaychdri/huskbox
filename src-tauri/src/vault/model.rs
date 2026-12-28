@@ -94,6 +94,15 @@ pub struct PasswordHistoryItem {
     pub changed_at: DateTime<Utc>,
 }
 
+/// Autofill exclusion rule (never offer popup/autofill on matching domain or app).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExclusionRule {
+    pub id: i64,
+    pub pattern: String,
+    /// `"domain"` or `"app"`
+    pub kind: String,
+}
+
 /// Metadata stored in the `meta` table.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct VaultMeta {

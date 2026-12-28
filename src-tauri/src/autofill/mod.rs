@@ -32,16 +32,19 @@ pub fn autofill_get_matches(
         }
     }
 
-    // Otherwise, check if we have domain/app hint from current context
-    let hint = detector
+    // Otherwise, score matches across app_patterns, url_patterns, title, and username
+    let (proc_name, hint) = detector
         .current_context
         .lock()
         .ok()
-        .and_then(|c| c.as_ref().map(|ctx| ctx.domain_hint.clone()))
+        .and_then(|c| {
+            c.as_ref()
+                .map(|ctx| (ctx.process_name.clone(), ctx.domain_hint.clone()))
+        })
         .unwrap_or_default();
 
-    if !hint.is_empty() {
-        if let Ok(matches) = state.vault.entries_list(Some(&hint)) {
+    if !proc_name.is_empty() || !hint.is_empty() {
+        if let Ok(matches) = state.vault.entries_match_autofill(&proc_name, &hint) {
             if !matches.is_empty() {
                 return Ok(matches);
             }

@@ -142,6 +142,12 @@ export interface PasswordHistoryItem {
   changed_at: string;
 }
 
+export interface ExclusionRule {
+  id: number;
+  pattern: string;
+  kind: "domain" | "app";
+}
+
 // ── Vault ──────────────────────────────────────────────────────────────────────
 
 export const vaultExists = () => invoke<boolean>("vault_exists");
@@ -160,11 +166,20 @@ export const vaultCreate = (masterPassword: string, pin?: string) =>
 export const vaultUnlockMaster = (masterPassword: string) =>
   invoke<void>("vault_unlock_master", { masterPassword });
 
+export const vaultUnlockRecovery = (recoveryKey: string, newMasterPassword: string) =>
+  invoke<void>("vault_unlock_recovery", { recoveryKey, newMasterPassword });
+
+export const vaultChangeMasterPassword = (currentPassword: string, newPassword: string) =>
+  invoke<void>("vault_change_master_password", { currentPassword, newPassword });
+
 export const vaultUnlockPin = (pin: string) =>
   invoke<void>("vault_unlock_pin", { pin });
 
 export const vaultSetPin = (pin: string) =>
   invoke<void>("vault_set_pin", { pin });
+
+export const vaultRemovePin = () =>
+  invoke<void>("vault_remove_pin");
 
 export const vaultLock = () => invoke<void>("vault_lock");
 export const vaultReset = () => invoke<void>("vault_reset");
@@ -237,6 +252,17 @@ export const entryRevealHistory = (id: string, historyId: number) =>
 
 export const entryRestoreHistory = (id: string, historyId: number) =>
   invoke<void>("entry_restore_history", { id, historyId });
+
+// ── Autofill Exclusions ────────────────────────────────────────────────────────
+
+export const exclusionsList = () =>
+  invoke<ExclusionRule[]>("exclusions_list");
+
+export const exclusionAdd = (pattern: string, kind: "domain" | "app") =>
+  invoke<ExclusionRule>("exclusion_add", { pattern, kind });
+
+export const exclusionRemove = (id: number) =>
+  invoke<void>("exclusion_remove", { id });
 
 // ── CSV Import ─────────────────────────────────────────────────────────────────
 

@@ -8,7 +8,7 @@
 | **M1** | Crypto + Vault Core (Argon2id, XChaCha20-Poly1305, SQLCipher, Keywrap, Recovery) | ✅ Complete (29/29 tests pass) |
 | **M2** | Onboarding + Unlock UI (4-step onboarding, PIN pad, Master Password, Lockout) | ✅ Complete |
 | **M3** | Vault UI (3-pane layout, search, CRUD, letter avatars, generator, health, settings) | ✅ Complete |
-| **M4** | PIN + Windows Hello (DPAPI wrap, KeyCredentialManager/UserConsentVerifier) | ⏳ Next |
+| **M4** | PIN + Windows Hello (DPAPI wrap, persistent lockout, Recovery Key, Exclusions, Health Audit) | 🔄 In Progress (49/49 tests pass; Windows Hello WinRT pending) |
 | **M4.5** | Face ID Biometrics (Hardware-agnostic Webcam Face Unlock + Autofill) | ✅ Complete (31/31 tests pass) |
 | **M5** | Detector + Popup (UIA focus listener, password-field detection, global hotkey) | ✅ Complete |
 | **M6** | Filler + SendInput Keystroke Injection (Unicode SendInput, Tab navigation) | ✅ Complete |

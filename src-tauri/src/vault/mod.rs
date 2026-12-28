@@ -7,7 +7,8 @@ pub mod export;
 pub mod health;
 
 pub use model::{
-    Entry, EntryType, EntryDraft, PasswordHistory, PasswordHistoryItem, TrashEntryItem, VaultMeta,
+    Entry, EntryType, EntryDraft, ExclusionRule, PasswordHistory, PasswordHistoryItem,
+    TrashEntryItem, VaultMeta,
 };
 pub use store::VaultStore;
 pub use import::{

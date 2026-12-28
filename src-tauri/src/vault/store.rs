@@ -18,7 +18,8 @@ use crate::error::AppError;
 use crate::crypto::aead::{encrypt_str, decrypt_str};
 use super::migrations::run_migrations;
 use super::model::{
-    Entry, EntryDraft, EntryListItem, EntryType, PasswordHistoryItem, TrashEntryItem,
+    Entry, EntryDraft, EntryListItem, EntryType, ExclusionRule, PasswordHistoryItem,
+    TrashEntryItem,
 };
 
 const MAX_PASSWORD_HISTORY: usize = 5;
@@ -62,11 +63,12 @@ impl VaultStore {
         conn.execute_batch("SELECT count(*) FROM sqlite_master;")
             .map_err(|_| AppError::WrongCredential)?;
 
-        // Performance pragmas
+        // Performance & security pragmas (secure_delete zeroes freed pages on delete/purge)
         conn.execute_batch(
             "PRAGMA journal_mode = WAL;
              PRAGMA synchronous = NORMAL;
-             PRAGMA foreign_keys = ON;",
+             PRAGMA foreign_keys = ON;
+             PRAGMA secure_delete = ON;",
         )
         .map_err(AppError::Database)?;
 
@@ -216,9 +218,10 @@ impl VaultStore {
     }
 
     /// Decrypt and return the password for a single entry. Requires open vault.
+    /// Also updates `last_used_at` so "Last Used" sorting reflects real usage.
     pub fn entry_reveal_password(&self, id: &Uuid) -> Result<String, AppError> {
         self.require_open()?;
-        let field_key = self.get_field_key()?;
+        let field_key = zeroize::Zeroizing::new(self.get_field_key()?);
 
         let password_enc: Option<String> = self.with_conn(|conn| {
             conn.query_row(
@@ -232,10 +235,21 @@ impl VaultStore {
             })
         })?;
 
-        match password_enc {
-            Some(enc) => decrypt_str(&field_key, &enc),
-            None => Ok(String::new()),
-        }
+        let decrypted = match password_enc {
+            Some(enc) => decrypt_str(&field_key, &enc)?,
+            None => String::new(),
+        };
+
+        let now = Utc::now().to_rfc3339();
+        let _ = self.with_conn(|conn| {
+            let _ = conn.execute(
+                "UPDATE entries SET last_used_at = ?1 WHERE id = ?2",
+                params![now, id.to_string()],
+            );
+            Ok(())
+        });
+
+        Ok(decrypted)
     }
 
     /// Save (create or update) an entry.
@@ -570,6 +584,146 @@ impl VaultStore {
         })
     }
 
+    // ── Autofill matching & exclusions ───────────────────────────────────
+
+    /// Match active logins against target process name & domain hint, scoring
+    /// `app_patterns`, `url_patterns`, `title`, and `username`.
+    pub fn entries_match_autofill(
+        &self,
+        process_name: &str,
+        domain_hint: &str,
+    ) -> Result<Vec<EntryListItem>, AppError> {
+        let all = self.entries_list(None)?;
+        let proc_lower = process_name.trim().to_ascii_lowercase();
+        let hint_lower = domain_hint.trim().to_ascii_lowercase();
+
+        if proc_lower.is_empty() && hint_lower.is_empty() {
+            return Ok(all);
+        }
+
+        let mut scored: Vec<(i32, EntryListItem)> = Vec::new();
+        for item in all {
+            let mut score = 0i32;
+
+            if !proc_lower.is_empty()
+                && item
+                    .app_patterns
+                    .iter()
+                    .any(|a| a.trim().to_ascii_lowercase() == proc_lower)
+            {
+                score += 100;
+            }
+
+            if !hint_lower.is_empty() {
+                if item
+                    .url_patterns
+                    .iter()
+                    .any(|u| u.to_ascii_lowercase().contains(&hint_lower))
+                {
+                    score += 80;
+                }
+                if item.title.to_ascii_lowercase().contains(&hint_lower) {
+                    score += 50;
+                }
+                if item
+                    .username
+                    .as_deref()
+                    .is_some_and(|u| u.to_ascii_lowercase().contains(&hint_lower))
+                {
+                    score += 20;
+                }
+            }
+
+            if score > 0 {
+                scored.push((score, item));
+            }
+        }
+
+        scored.sort_by_key(|(s, _)| std::cmp::Reverse(*s));
+        Ok(scored.into_iter().map(|(_, item)| item).collect())
+    }
+
+    /// List all configured autofill exclusion rules.
+    pub fn exclusions_list(&self) -> Result<Vec<ExclusionRule>, AppError> {
+        self.require_open()?;
+        self.with_conn(|conn| {
+            let mut stmt = conn
+                .prepare("SELECT id, pattern, kind FROM exclusions ORDER BY kind ASC, pattern ASC")
+                .map_err(AppError::Database)?;
+            let rows = stmt
+                .query_map([], |row| {
+                    Ok(ExclusionRule {
+                        id: row.get(0)?,
+                        pattern: row.get(1)?,
+                        kind: row.get(2)?,
+                    })
+                })
+                .map_err(AppError::Database)?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(AppError::Database)?;
+            Ok(rows)
+        })
+    }
+
+    /// Add an autofill exclusion rule (`kind`: `"domain"` or `"app"`).
+    pub fn exclusion_add(&self, pattern: &str, kind: &str) -> Result<ExclusionRule, AppError> {
+        self.require_open()?;
+        let clean_pattern = pattern.trim().to_ascii_lowercase();
+        if clean_pattern.is_empty() {
+            return Err(AppError::Vault("Exclusion pattern cannot be empty".to_string()));
+        }
+        let clean_kind = match kind.trim().to_ascii_lowercase().as_str() {
+            "app" => "app",
+            _ => "domain",
+        };
+        self.with_conn(|conn| {
+            conn.execute(
+                "INSERT OR IGNORE INTO exclusions (pattern, kind) VALUES (?1, ?2)",
+                params![clean_pattern, clean_kind],
+            )
+            .map_err(AppError::Database)?;
+            conn.query_row(
+                "SELECT id, pattern, kind FROM exclusions WHERE pattern = ?1",
+                params![clean_pattern],
+                |row| {
+                    Ok(ExclusionRule {
+                        id: row.get(0)?,
+                        pattern: row.get(1)?,
+                        kind: row.get(2)?,
+                    })
+                },
+            )
+            .map_err(AppError::Database)
+        })
+    }
+
+    /// Remove an autofill exclusion rule by ID.
+    pub fn exclusion_remove(&self, id: i64) -> Result<(), AppError> {
+        self.require_open()?;
+        self.with_conn(|conn| {
+            conn.execute("DELETE FROM exclusions WHERE id = ?1", params![id])
+                .map_err(AppError::Database)?;
+            Ok(())
+        })
+    }
+
+    /// Check whether a target process name or domain hint is excluded from autofill.
+    pub fn is_excluded(&self, process_name: &str, domain_hint: &str) -> bool {
+        let Ok(rules) = self.exclusions_list() else {
+            return false;
+        };
+        let proc_lower = process_name.trim().to_ascii_lowercase();
+        let domain_lower = domain_hint.trim().to_ascii_lowercase();
+        rules.iter().any(|rule| {
+            let pat = rule.pattern.to_ascii_lowercase();
+            if rule.kind == "app" {
+                !proc_lower.is_empty() && (proc_lower == pat || proc_lower.ends_with(&pat))
+            } else {
+                !domain_lower.is_empty() && domain_lower.contains(&pat)
+            }
+        })
+    }
+
     /// Permanently delete all login entries (or all entries if `logins_only` is false).
     /// Vault encryption keys, PIN, Face ID, and settings remain intact.
     pub fn entries_purge(&self, logins_only: bool) -> Result<usize, AppError> {
@@ -826,6 +980,46 @@ mod tests {
         assert_eq!(store.entry_reveal_password(&id).unwrap(), "secret");
         let history_after = store.entry_get_history(&id).unwrap();
         assert_eq!(history_after.len(), 2);
+
+        store.lock();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_exclusions_autofill_matching_and_last_used() {
+        let dir = std::env::temp_dir().join(format!("huskbox_autofill_test_{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = VaultStore::new(dir.join("vault.db"));
+        store.create(&[0xAAu8; 32], "{}").unwrap();
+
+        let mut draft = make_draft(EntryType::Login, "Code Hosting");
+        draft.url_patterns = vec!["https://github.com/login".to_string()];
+        draft.app_patterns = vec!["githubdesktop.exe".to_string()];
+        let id = store.entry_save(&draft).unwrap();
+
+        // URL & app matching finds entry even though title doesn't say "github"
+        let url_matches = store.entries_match_autofill("chrome.exe", "github.com").unwrap();
+        assert_eq!(url_matches.len(), 1);
+        assert_eq!(url_matches[0].id, id);
+
+        let app_matches = store.entries_match_autofill("githubdesktop.exe", "").unwrap();
+        assert_eq!(app_matches.len(), 1);
+
+        // Revealing password updates last_used_at
+        let _ = store.entry_reveal_password(&id).unwrap();
+        assert!(store.entry_get_meta(&id).unwrap().last_used_at.is_some());
+
+        // Exclusions CRUD + matching
+        let r1 = store.exclusion_add("bank.example", "domain").unwrap();
+        let r2 = store.exclusion_add("mstsc.exe", "app").unwrap();
+        assert_eq!(store.exclusions_list().unwrap().len(), 2);
+        assert!(store.is_excluded("chrome.exe", "my.bank.example"));
+        assert!(store.is_excluded("mstsc.exe", "anything"));
+        assert!(!store.is_excluded("chrome.exe", "github.com"));
+
+        store.exclusion_remove(r1.id).unwrap();
+        store.exclusion_remove(r2.id).unwrap();
+        assert!(store.exclusions_list().unwrap().is_empty());
 
         store.lock();
         let _ = std::fs::remove_dir_all(&dir);

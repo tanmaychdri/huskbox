@@ -107,3 +107,41 @@ fn migrate_v1_to_v2(conn: &Connection) -> Result<(), AppError> {
     conn.execute_batch("CREATE INDEX IF NOT EXISTS idx_entries_deleted ON entries(deleted_at);")
         .map_err(AppError::Database)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_migrations_v0_to_v2_preserve_entries() {
+        let conn = Connection::open_in_memory().unwrap();
+        // Create v1 schema and seed an entry, then run migrations to v2.
+        migrate_v0_to_v1(&conn).unwrap();
+        set_schema_version(&conn, 1).unwrap();
+        conn.execute(
+            "INSERT INTO entries
+                (id, entry_type, title, username, password_enc, url_patterns, app_patterns,
+                 notes_enc, tags, favorite, created_at, updated_at)
+             VALUES ('e1', 'login', 'GitHub', 'alice', 'enc-pw', '[\"https://github.com\"]', '[]',
+                     'enc-note', '[\"dev\"]', 1, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
+            [],
+        )
+        .unwrap();
+
+        run_migrations(&conn).unwrap();
+        assert_eq!(get_schema_version(&conn).unwrap(), CURRENT_SCHEMA_VERSION);
+
+        let (title, deleted_at): (String, Option<String>) = conn
+            .query_row(
+                "SELECT title, deleted_at FROM entries WHERE id = 'e1'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(title, "GitHub");
+        assert!(deleted_at.is_none());
+
+        // Re-running migrations is idempotent.
+        run_migrations(&conn).unwrap();
+    }
+}

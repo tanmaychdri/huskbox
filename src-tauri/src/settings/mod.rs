@@ -47,9 +47,31 @@ impl SettingsStore {
 
     pub fn save(&self, settings: &AppSettings) -> Result<(), AppError> {
         let json = serde_json::to_string_pretty(settings)?;
-        std::fs::write(&self.path, json)?;
-        Ok(())
+        atomic_write(&self.path, json.as_bytes())
     }
+}
+
+/// Write bytes atomically (temp sibling + fsync + rename) so crashes or power
+/// loss never leave behind truncated/corrupt JSON or secret files.
+pub fn atomic_write(path: &std::path::Path, bytes: &[u8]) -> Result<(), AppError> {
+    use std::io::Write;
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let tmp_name = format!(
+        ".{}.tmp",
+        path.file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("huskbox")
+    );
+    let tmp_path = path.with_file_name(tmp_name);
+    {
+        let mut file = std::fs::File::create(&tmp_path)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+    }
+    std::fs::rename(&tmp_path, path)?;
+    Ok(())
 }
 
 /// Apply screen-capture protection to HuskBox windows using Tauri's native

@@ -165,11 +165,9 @@ export function PopupApp() {
     >
       {/* Header */}
       <div className="flex items-center justify-between pb-2 border-b border-[var(--border)]/60">
-        <div className="flex items-center gap-1.5 overflow-hidden">
-          <div className="w-5 h-5 rounded-md gradient-accent flex items-center justify-center shrink-0 shadow-sm overflow-hidden">
-            <HuskLogo size={13} color="white" tight />
-          </div>
-          <span className="text-xs font-bold text-[var(--text)] truncate">
+        <div className="flex items-center gap-2 overflow-hidden">
+          <HuskLogo size={14} color="var(--text)" tight />
+          <span className="text-xs font-bold text-[var(--text)] truncate leading-none">
             {targetLabel}
           </span>
         </div>

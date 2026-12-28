@@ -152,10 +152,17 @@ pub fn run() {
             commands::vault_remove_face_id,
             commands::vault_create,
             commands::vault_unlock_master,
+            commands::vault_unlock_recovery,
+            commands::vault_change_master_password,
             commands::vault_unlock_pin,
             commands::vault_set_pin,
+            commands::vault_remove_pin,
             commands::vault_lock,
             commands::vault_reset,
+            // Exclusions
+            commands::exclusions_list,
+            commands::exclusion_add,
+            commands::exclusion_remove,
             // Auth
             commands::auth_check_hello_available,
             // Entries

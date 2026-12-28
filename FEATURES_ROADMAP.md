@@ -1,6 +1,8 @@
 # HuskBox — Complete Feature & Improvement Roadmap
 
-> A ground-up audit of everything that can be fixed, finished, hardened, and built next in **HuskBox** — organized from tiny quick fixes to advanced offline password manager capabilities.
+> **Status note:** All **Section 1 Quick Fixes & Half-Wired Features**, plus core **Security Hardening** (`DPAPI`, atomic writes, `PRAGMA secure_delete = ON`, persistent lockout, Recovery Key unlock/reset, Change Master Password, Remove PIN, `secrecy::SecretString`), **568-word Diceware wordlist**, **`last_used_at` tracking**, **Autofill URL/App matching + Exclusions Manager**, **clean `PopupApp` logo**, and **v0→v2 migration test** are now **implemented & verified** (`cargo clippy -- -D warnings` = 0 errors / 0 warnings, `49/49` Rust tests passing, `tsc --noEmit` = 0 errors).
+>
+> Remaining items are larger optional future features (e.g. native WinRT Windows Hello, offline TOTP, encrypted `.huskbox` backups, bundled local fonts, browser extension, FIDO2/YubiKey, multi-vault sync).
 >
 > All items respect HuskBox's core rules in `CLAUDE.md`: **100% offline / zero network**, **audited crypto only**, **zeroized secrets**, **no secrets in logs**, and **thin Tauri commands**.
 

@@ -15,10 +15,11 @@ import {
 import {
   entriesList, entryGetFull, entryReveal, entrySave, entryDelete,
   entriesListTrash, entryRestore, entryDeletePermanent, entriesEmptyTrash,
-  vaultHealthAudit, vaultLock, settingsGet, settingsSet, vaultSetPin, vaultHasPin,
+  vaultHealthAudit, vaultLock, settingsGet, settingsSet, vaultSetPin, vaultRemovePin, vaultHasPin,
+  vaultChangeMasterPassword, exclusionsList, exclusionAdd, exclusionRemove,
   vaultHasFaceId, vaultRemoveFaceId, vaultPurgeEntries, generatorGenerate,
   type EntryListItem, type TrashEntryItem, type Entry, type EntryDraft, type AppSettings,
-  type GeneratorOptions, type HealthAuditReport
+  type GeneratorOptions, type HealthAuditReport, type ExclusionRule
 } from "@/lib/tauri";
 import { copyWithAutoClear } from "@/lib/clipboard";
 import { useVaultStore } from "@/stores/vault";
@@ -97,6 +98,15 @@ export function VaultPage() {
   const [hasPinConfigured, setHasPinConfigured] = useState<boolean>(false);
   const [newPin, setNewPin] = useState<string>("");
   const [savingPin, setSavingPin] = useState<boolean>(false);
+  const [removingPin, setRemovingPin] = useState<boolean>(false);
+
+  const [currentMasterPw, setCurrentMasterPw] = useState<string>("");
+  const [newMasterPw, setNewMasterPw] = useState<string>("");
+  const [changingMasterPw, setChangingMasterPw] = useState<boolean>(false);
+
+  const [exclusions, setExclusions] = useState<ExclusionRule[]>([]);
+  const [newExclusionPattern, setNewExclusionPattern] = useState<string>("");
+  const [newExclusionKind, setNewExclusionKind] = useState<"domain" | "app">("domain");
 
   const [hasFaceId, setHasFaceId] = useState<boolean>(false);
   const [faceModalMode, setFaceModalMode] = useState<"enroll" | "verify" | null>(null);
@@ -205,6 +215,8 @@ export function VaultPage() {
     vaultHasPin().then(setHasPinConfigured).catch(() => { });
     // Check if Face ID is configured
     vaultHasFaceId().then(setHasFaceId).catch(() => { });
+    // Load autofill exclusions
+    exclusionsList().then(setExclusions).catch(() => { });
   }, [fetchEntries]);
 
   // Filter entries (legacy — used for sidebar counts)
@@ -336,6 +348,70 @@ export function VaultPage() {
       showToast({ title: typeof err === "string" ? err : "Failed to set PIN", type: "error" });
     } finally {
       setSavingPin(false);
+    }
+  };
+
+  const handleRemovePin = async () => {
+    setRemovingPin(true);
+    try {
+      await vaultRemovePin();
+      setHasPinConfigured(false);
+      setNewPin("");
+      showToast({ title: "PIN unlock removed", type: "info" });
+    } catch (err: unknown) {
+      showToast({ title: typeof err === "string" ? err : "Failed to remove PIN", type: "error" });
+    } finally {
+      setRemovingPin(false);
+    }
+  };
+
+  const handleChangeMasterPassword = async () => {
+    if (!currentMasterPw || newMasterPw.length < 8) {
+      showToast({
+        title: "Enter current password and a new password (min 8 characters)",
+        type: "error",
+      });
+      return;
+    }
+    setChangingMasterPw(true);
+    try {
+      await vaultChangeMasterPassword(currentMasterPw, newMasterPw);
+      setCurrentMasterPw("");
+      setNewMasterPw("");
+      showToast({ title: "Master password updated successfully", type: "success" });
+    } catch (err: unknown) {
+      showToast({
+        title: typeof err === "string" ? err : "Failed to change master password",
+        type: "error",
+      });
+    } finally {
+      setChangingMasterPw(false);
+    }
+  };
+
+  const handleAddExclusion = async () => {
+    const pattern = newExclusionPattern.trim();
+    if (!pattern) return;
+    try {
+      await exclusionAdd(pattern, newExclusionKind);
+      setNewExclusionPattern("");
+      const updated = await exclusionsList();
+      setExclusions(updated);
+      showToast({ title: `Added ${newExclusionKind} exclusion`, type: "success" });
+    } catch (err: unknown) {
+      showToast({
+        title: typeof err === "string" ? err : "Failed to add exclusion",
+        type: "error",
+      });
+    }
+  };
+
+  const handleRemoveExclusion = async (id: number) => {
+    try {
+      await exclusionRemove(id);
+      setExclusions((prev) => prev.filter((r) => r.id !== id));
+    } catch {
+      showToast({ title: "Failed to remove exclusion", type: "error" });
     }
   };
 
@@ -1500,6 +1576,52 @@ export function VaultPage() {
                   >
                     {savingPin ? "Saving…" : hasPinConfigured ? "Update PIN" : "Enable PIN"}
                   </button>
+                  {hasPinConfigured && (
+                    <button
+                      type="button"
+                      onClick={() => void handleRemovePin()}
+                      disabled={removingPin}
+                      className="hb-btn hb-btn-danger px-3 py-1.5 text-xs font-medium shrink-0 disabled:opacity-40 cursor-pointer"
+                    >
+                      {removingPin ? "Removing…" : "Remove"}
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {/* Change Master Password Section */}
+              <div className="flex flex-col gap-2 pt-3 border-t border-[var(--border)]/50">
+                <div>
+                  <div className="text-xs font-medium">Change Master Password</div>
+                  <div className="text-[11px] text-[var(--text-dim)]">
+                    Re-wraps your vault key with a new Argon2id-derived master password.
+                  </div>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 mt-1">
+                  <input
+                    type="password"
+                    value={currentMasterPw}
+                    onChange={(e) => setCurrentMasterPw(e.target.value)}
+                    placeholder="Current master password"
+                    className="px-3 py-1.5 rounded-xl bg-[var(--bg)] border border-[var(--border)] text-xs text-[var(--text)] focus:outline-none focus:border-[var(--accent)]"
+                  />
+                  <input
+                    type="password"
+                    value={newMasterPw}
+                    onChange={(e) => setNewMasterPw(e.target.value)}
+                    placeholder="New password (min 8 chars)"
+                    className="px-3 py-1.5 rounded-xl bg-[var(--bg)] border border-[var(--border)] text-xs text-[var(--text)] focus:outline-none focus:border-[var(--accent)]"
+                  />
+                </div>
+                <div className="flex justify-end">
+                  <button
+                    type="button"
+                    disabled={changingMasterPw || !currentMasterPw || newMasterPw.length < 8}
+                    onClick={() => void handleChangeMasterPassword()}
+                    className="hb-btn hb-btn-secondary px-3.5 py-1.5 text-xs font-medium disabled:opacity-40 cursor-pointer"
+                  >
+                    {changingMasterPw ? "Updating…" : "Update Master Password"}
+                  </button>
                 </div>
               </div>
 
@@ -1617,6 +1739,74 @@ export function VaultPage() {
                   </button>
                 </div>
               </div>
+            </div>
+
+            {/* Autofill Exclusions Card */}
+            <div className="glass-card p-5 rounded-2xl border border-[var(--border)] flex flex-col gap-4">
+              <div>
+                <h2 className="text-xs font-semibold text-[var(--text-dim)] uppercase tracking-wider">
+                  Autofill Exclusions
+                </h2>
+                <p className="text-[11px] text-[var(--text-dim)] mt-1">
+                  Never show the autofill popup on these domains or desktop applications.
+                </p>
+              </div>
+
+              <div className="flex items-center gap-2">
+                <select
+                  value={newExclusionKind}
+                  onChange={(e) => setNewExclusionKind(e.target.value as "domain" | "app")}
+                  className="px-2.5 py-1.5 rounded-xl bg-[var(--bg)] border border-[var(--border)] text-xs text-[var(--text)] focus:outline-none"
+                >
+                  <option value="domain">Domain</option>
+                  <option value="app">App (.exe)</option>
+                </select>
+                <input
+                  type="text"
+                  value={newExclusionPattern}
+                  onChange={(e) => setNewExclusionPattern(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      void handleAddExclusion();
+                    }
+                  }}
+                  placeholder={newExclusionKind === "domain" ? "e.g. bank.example.com" : "e.g. mstsc.exe"}
+                  className="flex-1 px-3 py-1.5 rounded-xl bg-[var(--bg)] border border-[var(--border)] text-xs text-[var(--text)] focus:outline-none focus:border-[var(--accent)]"
+                />
+                <button
+                  type="button"
+                  disabled={!newExclusionPattern.trim()}
+                  onClick={() => void handleAddExclusion()}
+                  className="hb-btn hb-btn-secondary px-3 py-1.5 text-xs font-medium shrink-0 disabled:opacity-40 cursor-pointer"
+                >
+                  Add
+                </button>
+              </div>
+
+              {exclusions.length > 0 && (
+                <div className="flex flex-wrap gap-1.5">
+                  {exclusions.map((rule) => (
+                    <span
+                      key={rule.id}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[var(--bg)] border border-[var(--border)] text-xs"
+                    >
+                      <span className="text-[10px] uppercase text-[var(--text-dim)] font-semibold">
+                        {rule.kind}
+                      </span>
+                      <span className="font-mono">{rule.pattern}</span>
+                      <button
+                        type="button"
+                        onClick={() => void handleRemoveExclusion(rule.id)}
+                        className="text-[var(--text-dim)] hover:text-[var(--text)] cursor-pointer ml-0.5"
+                        aria-label={`Remove exclusion ${rule.pattern}`}
+                      >
+                        ×
+                      </button>
+                    </span>
+                  ))}
+                </div>
+              )}
             </div>
 
             {/* Data & Import Card */}
