@@ -1019,7 +1019,7 @@ export function VaultPage() {
           <div className="px-3 text-[10px] text-[var(--text-dim)] flex justify-between items-center">
             <span className="flex items-center gap-1.5">
               <HuskLogo size={12} color="var(--accent)" tight />
-              <span>HuskBox v0.2.0</span>
+              <span>HuskBox v1.0.0</span>
             </span>
             <span className="flex items-center gap-1 text-[var(--text-dim)]">
               <span className="w-1.5 h-1.5 rounded-full bg-[var(--text)] inline-block" />

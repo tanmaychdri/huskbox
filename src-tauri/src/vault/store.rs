@@ -1,21 +1,33 @@
-// vault/store.rs — VaultStore: the encrypted SQLite vault
+// vault/store.rs — VaultStore: the fully encrypted SQLite vault
 //
 // Architecture:
-//   - SQLite DB opened with a raw 32-byte key (SQLCipher compatible via rusqlite bundled)
-//   - Passwords and notes columns are additionally AEAD-encrypted (defense-in-depth)
-//   - The DB is opened once on unlock, closed on lock
-//   - All public methods take &self with interior mutability via Mutex
+//   - On disk, `vault.db` is a whole-file XChaCha20-Poly1305 AEAD envelope
+//     (`[8B magic "HUSKBX01"][24B random XNonce][ciphertext + 16B Poly1305 tag]`)
+//     with the magic header bound as AAD — zero plaintext schema, titles,
+//     usernames, URLs, tags, exclusions, or WAL/SHM files ever exist on disk.
+//   - While unlocked, SQLite runs strictly in memory (`Connection::open_in_memory()`).
+//   - Every mutation atomically re-encrypts and persists `vault.db` via `atomic_write`.
+//   - Passwords and notes columns remain additionally per-field AEAD-encrypted
+//     (defense-in-depth).
+//   - Legacy plaintext SQLite `vault.db` files are automatically migrated to the
+//     encrypted `HUSKBX01` format on first unlock and stale `-wal`/`-shm` files removed.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
+use chacha20poly1305::{
+    aead::{Aead, KeyInit, Payload},
+    XChaCha20Poly1305, XNonce,
+};
 use chrono::Utc;
-use rusqlite::{params, Connection, OpenFlags};
+use rusqlite::{backup::Backup, params, Connection, DatabaseName, OpenFlags};
 use uuid::Uuid;
-use zeroize::Zeroize;
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::error::AppError;
 use crate::crypto::aead::{encrypt_str, decrypt_str};
+use crate::crypto::rng::random_bytes;
+use crate::settings::atomic_write;
 use super::migrations::run_migrations;
 use super::model::{
     Entry, EntryDraft, EntryListItem, EntryType, ExclusionRule, PasswordHistoryItem,
@@ -23,6 +35,10 @@ use super::model::{
 };
 
 const MAX_PASSWORD_HISTORY: usize = 5;
+const VAULT_MAGIC: &[u8; 8] = b"HUSKBX01";
+const SQLITE_MAGIC: &[u8; 16] = b"SQLite format 3\0";
+const NONCE_LEN: usize = 24;
+const TAG_LEN: usize = 16;
 
 pub struct VaultStore {
     conn: Mutex<Option<Connection>>,
@@ -45,55 +61,85 @@ impl VaultStore {
         self.db_path.exists()
     }
 
-    /// Open the vault with a 32-byte key. Runs migrations.
+    /// Open an existing vault with a 32-byte key.
+    /// Supports both the encrypted `HUSKBX01` AEAD envelope and seamless one-time
+    /// migration from legacy plaintext SQLite `vault.db` files.
     pub fn open(&self, vault_key: &[u8; 32]) -> Result<(), AppError> {
-        let conn = Connection::open_with_flags(
-            &self.db_path,
-            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE,
-        )
-        .map_err(AppError::Database)?;
+        let mut conn = Connection::open_in_memory().map_err(AppError::Database)?;
+        let mut needs_persist = false;
 
-        // Set the SQLCipher key (hex-encoded raw key)
-        // Note: rusqlite bundled uses SQLCipher 4 by default
-        let key_hex = hex_encode(vault_key);
-        conn.execute_batch(&format!("PRAGMA key = \"x'{key_hex}'\";"))
-            .map_err(AppError::Database)?;
+        if self.db_path.exists() {
+            let raw = std::fs::read(&self.db_path)?;
+            if raw.starts_with(VAULT_MAGIC) {
+                let mut plaintext = Zeroizing::new(decrypt_vault_bytes(vault_key, &raw)?);
+                load_bytes_into_memory(&plaintext, &mut conn)?;
+                plaintext.zeroize();
+            } else if raw.starts_with(SQLITE_MAGIC) {
+                // One-time seamless migration from legacy unencrypted SQLite DB
+                let legacy = Connection::open_with_flags(
+                    &self.db_path,
+                    OpenFlags::SQLITE_OPEN_READ_ONLY,
+                )
+                .map_err(AppError::Database)?;
+                {
+                    let backup = Backup::new(&legacy, &mut conn).map_err(AppError::Database)?;
+                    backup
+                        .step(-1)
+                        .map_err(AppError::Database)?;
+                }
+                drop(legacy);
+                needs_persist = true;
+                tracing::info!("Migrating legacy SQLite vault to encrypted HUSKBX01 envelope");
+            } else {
+                return Err(AppError::WrongCredential);
+            }
+        } else {
+            needs_persist = true;
+        }
 
-        // Verify the key works by running a benign query
-        conn.execute_batch("SELECT count(*) FROM sqlite_master;")
-            .map_err(|_| AppError::WrongCredential)?;
-
-        // Performance & security pragmas (secure_delete zeroes freed pages on delete/purge)
+        // Security pragmas inside the in-memory DB (secure_delete zeroes freed pages)
         conn.execute_batch(
-            "PRAGMA journal_mode = WAL;
-             PRAGMA synchronous = NORMAL;
-             PRAGMA foreign_keys = ON;
+            "PRAGMA foreign_keys = ON;
              PRAGMA secure_delete = ON;",
         )
         .map_err(AppError::Database)?;
 
         run_migrations(&conn)?;
 
+        if needs_persist {
+            persist_conn(&conn, vault_key, &self.db_path)?;
+            remove_legacy_sidecars(&self.db_path);
+        }
+
         *self.conn.lock().unwrap() = Some(conn);
         *self.field_key.lock().unwrap() = Some(*vault_key);
 
-        tracing::info!("Vault opened");
+        tracing::info!("Vault opened (encrypted in-memory)");
         Ok(())
     }
 
-    /// Create a fresh vault (first-run). Opens it afterward.
+    /// Create a fresh encrypted vault (first-run). Opens it afterward.
     pub fn create(&self, vault_key: &[u8; 32], kdf_params_json: &str) -> Result<(), AppError> {
-        self.open(vault_key)?;
-        // Store KDF params in meta table
-        self.with_conn(|conn| {
-            conn.execute(
-                "INSERT OR REPLACE INTO meta(key, value) VALUES ('kdf_params', ?1)",
-                params![kdf_params_json],
-            )
-            .map_err(AppError::Database)?;
-            Ok(())
-        })?;
-        tracing::info!("Vault created");
+        let conn = Connection::open_in_memory().map_err(AppError::Database)?;
+        conn.execute_batch(
+            "PRAGMA foreign_keys = ON;
+             PRAGMA secure_delete = ON;",
+        )
+        .map_err(AppError::Database)?;
+        run_migrations(&conn)?;
+        conn.execute(
+            "INSERT OR REPLACE INTO meta(key, value) VALUES ('kdf_params', ?1)",
+            params![kdf_params_json],
+        )
+        .map_err(AppError::Database)?;
+
+        persist_conn(&conn, vault_key, &self.db_path)?;
+        remove_legacy_sidecars(&self.db_path);
+
+        *self.conn.lock().unwrap() = Some(conn);
+        *self.field_key.lock().unwrap() = Some(*vault_key);
+
+        tracing::info!("Encrypted vault created");
         Ok(())
     }
 
@@ -241,7 +287,7 @@ impl VaultStore {
         };
 
         let now = Utc::now().to_rfc3339();
-        let _ = self.with_conn(|conn| {
+        let _ = self.with_conn_write(|conn| {
             let _ = conn.execute(
                 "UPDATE entries SET last_used_at = ?1 WHERE id = ?2",
                 params![now, id.to_string()],
@@ -291,7 +337,7 @@ impl VaultStore {
             }
         }
 
-        self.with_conn(|conn| {
+        self.with_conn_write(|conn| {
             conn.execute(
                 "INSERT INTO entries
                     (id, entry_type, title, username, password_enc, url_patterns, app_patterns,
@@ -406,6 +452,7 @@ impl VaultStore {
         }
 
         tx.commit().map_err(AppError::Database)?;
+        persist_conn(conn, &field_key, &self.db_path)?;
         Ok(inserted)
     }
 
@@ -413,7 +460,7 @@ impl VaultStore {
     pub fn entry_delete(&self, id: &Uuid) -> Result<(), AppError> {
         self.require_open()?;
         let now = Utc::now().to_rfc3339();
-        self.with_conn(|conn| {
+        self.with_conn_write(|conn| {
             let affected = conn
                 .execute(
                     "UPDATE entries SET deleted_at = ?1 WHERE id = ?2 AND deleted_at IS NULL",
@@ -455,7 +502,7 @@ impl VaultStore {
     pub fn entry_restore(&self, id: &Uuid) -> Result<(), AppError> {
         self.require_open()?;
         let now = Utc::now().to_rfc3339();
-        self.with_conn(|conn| {
+        self.with_conn_write(|conn| {
             let affected = conn
                 .execute(
                     "UPDATE entries SET deleted_at = NULL, updated_at = ?1 WHERE id = ?2 AND deleted_at IS NOT NULL",
@@ -473,7 +520,7 @@ impl VaultStore {
     /// Permanently delete a single entry from the Trash Bin (cascades password history).
     pub fn entry_delete_permanent(&self, id: &Uuid) -> Result<(), AppError> {
         self.require_open()?;
-        self.with_conn(|conn| {
+        self.with_conn_write(|conn| {
             let affected = conn
                 .execute(
                     "DELETE FROM entries WHERE id = ?1 AND deleted_at IS NOT NULL",
@@ -491,7 +538,7 @@ impl VaultStore {
     /// Permanently delete all entries currently in the Trash Bin.
     pub fn entries_empty_trash(&self) -> Result<usize, AppError> {
         self.require_open()?;
-        self.with_conn(|conn| {
+        self.with_conn_write(|conn| {
             let deleted = conn
                 .execute("DELETE FROM entries WHERE deleted_at IS NOT NULL", [])
                 .map_err(AppError::Database)?;
@@ -569,7 +616,7 @@ impl VaultStore {
         old_pw.zeroize();
         let now = Utc::now().to_rfc3339();
 
-        self.with_conn(|conn| {
+        self.with_conn_write(|conn| {
             let affected = conn
                 .execute(
                     "UPDATE entries SET password_enc = ?1, updated_at = ?2 WHERE id = ?3",
@@ -776,7 +823,7 @@ impl VaultStore {
             "app" => "app",
             _ => "domain",
         };
-        self.with_conn(|conn| {
+        self.with_conn_write(|conn| {
             conn.execute(
                 "INSERT OR IGNORE INTO exclusions (pattern, kind) VALUES (?1, ?2)",
                 params![clean_pattern, clean_kind],
@@ -800,7 +847,7 @@ impl VaultStore {
     /// Remove an autofill exclusion rule by ID.
     pub fn exclusion_remove(&self, id: i64) -> Result<(), AppError> {
         self.require_open()?;
-        self.with_conn(|conn| {
+        self.with_conn_write(|conn| {
             conn.execute("DELETE FROM exclusions WHERE id = ?1", params![id])
                 .map_err(AppError::Database)?;
             Ok(())
@@ -844,6 +891,8 @@ impl VaultStore {
         };
 
         tx.commit().map_err(AppError::Database)?;
+        let field_key = Zeroizing::new(self.get_field_key()?);
+        persist_conn(conn, &field_key, &self.db_path)?;
         tracing::info!(deleted, logins_only, "Vault entries purged");
         Ok(deleted)
     }
@@ -874,6 +923,21 @@ impl VaultStore {
             Some(conn) => f(conn),
             None => Err(AppError::VaultLocked),
         }
+    }
+
+    fn with_conn_write<F, T>(&self, f: F) -> Result<T, AppError>
+    where
+        F: FnOnce(&Connection) -> Result<T, AppError>,
+    {
+        let key = Zeroizing::new(self.get_field_key()?);
+        let guard = self
+            .conn
+            .lock()
+            .map_err(|_| AppError::Vault("Vault connection lock poisoned".to_string()))?;
+        let conn = guard.as_ref().ok_or(AppError::VaultLocked)?;
+        let out = f(conn)?;
+        persist_conn(conn, &key, &self.db_path)?;
+        Ok(out)
     }
 
     fn push_password_history(&self, id: &Uuid, _field_key: &[u8; 32]) -> Result<(), AppError> {
@@ -1126,8 +1190,73 @@ fn row_to_trash_item(row: &rusqlite::Row<'_>) -> rusqlite::Result<TrashEntryItem
     })
 }
 
-fn hex_encode(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
+fn persist_conn(conn: &Connection, vault_key: &[u8; 32], db_path: &Path) -> Result<(), AppError> {
+    let data = conn
+        .serialize(DatabaseName::Main)
+        .map_err(AppError::Database)?;
+    let cipher = XChaCha20Poly1305::new_from_slice(vault_key)
+        .map_err(|e| AppError::Crypto(format!("Vault AEAD init failed: {e}")))?;
+    let nonce_bytes = random_bytes(NONCE_LEN)?;
+    let nonce = XNonce::from_slice(&nonce_bytes);
+    let ciphertext = cipher
+        .encrypt(
+            nonce,
+            Payload {
+                msg: data.as_ref(),
+                aad: VAULT_MAGIC,
+            },
+        )
+        .map_err(|_| AppError::Crypto("Vault encryption failed".to_string()))?;
+
+    let mut envelope = Vec::with_capacity(VAULT_MAGIC.len() + NONCE_LEN + ciphertext.len());
+    envelope.extend_from_slice(VAULT_MAGIC);
+    envelope.extend_from_slice(&nonce_bytes);
+    envelope.extend_from_slice(&ciphertext);
+
+    atomic_write(db_path, &envelope)
+}
+
+fn decrypt_vault_bytes(vault_key: &[u8; 32], raw: &[u8]) -> Result<Vec<u8>, AppError> {
+    let header_len = VAULT_MAGIC.len() + NONCE_LEN;
+    if raw.len() < header_len + TAG_LEN || !raw.starts_with(VAULT_MAGIC) {
+        return Err(AppError::WrongCredential);
+    }
+    let nonce = XNonce::from_slice(&raw[VAULT_MAGIC.len()..header_len]);
+    let ciphertext = &raw[header_len..];
+    let cipher = XChaCha20Poly1305::new_from_slice(vault_key)
+        .map_err(|e| AppError::Crypto(format!("Vault AEAD init failed: {e}")))?;
+    cipher
+        .decrypt(
+            nonce,
+            Payload {
+                msg: ciphertext,
+                aad: VAULT_MAGIC,
+            },
+        )
+        .map_err(|_| AppError::WrongCredential)
+}
+
+fn load_bytes_into_memory(bytes: &[u8], dst: &mut Connection) -> Result<(), AppError> {
+    if bytes.is_empty() {
+        return Err(AppError::WrongCredential);
+    }
+    let len = bytes.len();
+    let ptr = unsafe { rusqlite::ffi::sqlite3_malloc64(len as u64) }.cast::<u8>();
+    let Some(non_null) = std::ptr::NonNull::new(ptr) else {
+        return Err(AppError::Vault("Out of memory loading vault".to_string()));
+    };
+    unsafe {
+        std::ptr::copy_nonoverlapping(bytes.as_ptr(), non_null.as_ptr(), len);
+    }
+    let owned = unsafe { rusqlite::serialize::OwnedData::from_raw_nonnull(non_null, len) };
+    dst.deserialize(DatabaseName::Main, owned, false)
+        .map_err(AppError::Database)
+}
+
+fn remove_legacy_sidecars(db_path: &Path) {
+    let base = db_path.to_string_lossy();
+    let _ = std::fs::remove_file(format!("{base}-wal"));
+    let _ = std::fs::remove_file(format!("{base}-shm"));
 }
 
 #[cfg(test)]
@@ -1340,6 +1469,75 @@ mod tests {
         assert_eq!(search[0].id, sub_id);
 
         store.lock();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_whole_vault_encrypted_and_legacy_migration() {
+        let dir = std::env::temp_dir().join(format!("huskbox_enc_test_{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("vault.db");
+        let key = [0x5Au8; 32];
+
+        // 1. Fresh vault is encrypted end-to-end on disk (zero plaintext metadata)
+        let store = VaultStore::new(db_path.clone());
+        store.create(&key, "{}").unwrap();
+        let mut draft = make_draft(EntryType::Login, "MySecretBank");
+        draft.username = Some("alice@secret.test".to_string());
+        draft.url_patterns = vec!["https://superbank.example".to_string()];
+        draft.tags = vec!["finance-vip".to_string()];
+        let id = store.entry_save(&draft).unwrap();
+        store.lock();
+
+        let disk_bytes = std::fs::read(&db_path).unwrap();
+        assert!(disk_bytes.starts_with(VAULT_MAGIC));
+        assert!(!disk_bytes.starts_with(SQLITE_MAGIC));
+        let as_lossy = String::from_utf8_lossy(&disk_bytes);
+        assert!(!as_lossy.contains("MySecretBank"));
+        assert!(!as_lossy.contains("alice@secret.test"));
+        assert!(!as_lossy.contains("superbank.example"));
+        assert!(!as_lossy.contains("finance-vip"));
+
+        // Wrong key rejected
+        let wrong_key = [0x99u8; 32];
+        assert!(store.open(&wrong_key).is_err());
+
+        // Tampered byte rejected
+        let mut tampered = disk_bytes.clone();
+        let last = tampered.len() - 1;
+        tampered[last] ^= 0x01;
+        std::fs::write(&db_path, &tampered).unwrap();
+        assert!(store.open(&key).is_err());
+
+        // Restore valid file & verify roundtrip
+        std::fs::write(&db_path, &disk_bytes).unwrap();
+        store.open(&key).unwrap();
+        assert_eq!(store.entry_get_meta(&id).unwrap().title, "MySecretBank");
+        store.lock();
+
+        // 2. Legacy plaintext SQLite DB auto-migrates seamlessly to HUSKBX01
+        let legacy_path = dir.join("legacy.db");
+        {
+            let legacy_conn = Connection::open(&legacy_path).unwrap();
+            run_migrations(&legacy_conn).unwrap();
+            legacy_conn
+                .execute(
+                    "INSERT INTO entries (id, entry_type, title, username, url_patterns, app_patterns, tags, favorite, created_at, updated_at)
+                     VALUES (?1, 'login', 'LegacySite', 'bob@old.test', '[]', '[]', '[]', 0, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
+                    params![Uuid::new_v4().to_string()],
+                )
+                .unwrap();
+        }
+        assert!(std::fs::read(&legacy_path).unwrap().starts_with(SQLITE_MAGIC));
+        let legacy_store = VaultStore::new(legacy_path.clone());
+        legacy_store.open(&key).unwrap();
+        assert_eq!(legacy_store.entries_list(None).unwrap()[0].title, "LegacySite");
+        legacy_store.lock();
+
+        let migrated_bytes = std::fs::read(&legacy_path).unwrap();
+        assert!(migrated_bytes.starts_with(VAULT_MAGIC));
+        assert!(!String::from_utf8_lossy(&migrated_bytes).contains("LegacySite"));
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -22,7 +22,7 @@
 | Master password KDF | **Argon2id**, target ~500 ms on user's machine (start: m=64 MiB, t=3, p=4; benchmark at creation and store params) |
 | Vault key | 256-bit random (CSPRNG) — never derived directly from the password |
 | AEAD | **XChaCha20-Poly1305** (or AES-256-GCM); random 192-bit nonces |
-| DB encryption | SQLCipher with the vault key; plus per-field AEAD for password/notes |
+| DB encryption | Whole-file **XChaCha20-Poly1305** AEAD envelope (`HUSKBX01` header bound as AAD) over in-memory SQLite (`vault.db`), plus per-field AEAD for `password_enc`/`notes_enc` |
 | Key wrapping | AEAD(wrapping_key, vault_key) stored in `keys.json` |
 | Recovery | Random 256-bit recovery key, shown once as Base32 groups; wraps vault key |
 | RNG | `getrandom` / OS CSPRNG |

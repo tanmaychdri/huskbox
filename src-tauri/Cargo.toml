@@ -1,6 +1,6 @@
 [package]
 name = "huskbox"
-version = "0.2.0"
+version = "1.0.0"
 description = "HuskBox — Offline Password Manager for Windows"
 authors = []
 edition = "2021"
@@ -33,7 +33,7 @@ secrecy = { version = "0.8", features = ["serde"] }
 base32 = "0.4"
 
 # Storage
-rusqlite = { version = "0.31", features = ["bundled"] }
+rusqlite = { version = "0.31", features = ["bundled", "serialize", "backup"] }
 
 # Async
 tokio = { version = "1", features = ["full"] }

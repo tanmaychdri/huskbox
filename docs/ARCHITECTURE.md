@@ -45,17 +45,13 @@ kunji/
 │  ├─ popup/ (popup entry)
 │  ├─ components/ ui/
 │  ├─ stores/ lib/ styles/
-├─ docs/ (the .md files)
-└─ PROGRESS.md
+├─ docs/ (architecture & security docs)
+└─ SECURITY.md
 ```
 
 ## 3. Vault storage
 
-**Option A (recommended): SQLCipher** via `rusqlite` + `bundled-sqlcipher`. Query/search is easy, atomic writes, mature. Key = 256-bit vault key (see SECURITY.md) passed as raw key.
-
-**Option B: single encrypted JSON blob** (XChaCha20-Poly1305). Simpler, but whole-file rewrite on every change. Fine for <5k entries.
-
-Start with A. Keep a `VaultStore` trait so B can be swapped in.
+**Implemented approach:** In-memory SQLite (`rusqlite` with `bundled`, `serialize`, `backup`) persisted atomically to disk as a single **XChaCha20-Poly1305** AEAD-encrypted binary envelope (`vault.db`, magic header `HUSKBX01` bound as AAD + 192-bit random nonce + ciphertext + 128-bit Poly1305 tag). Zero plaintext schema, titles, usernames, URLs, tags, exclusions, or WAL/SHM sidecar files ever touch disk. Legacy plaintext SQLite vaults migrate automatically on first unlock.
 
 Tables (Option A):
 - `meta(key, value)` — schema version, KDF params, created_at
@@ -64,11 +60,11 @@ Tables (Option A):
 - `exclusions(pattern, kind)`  — never-offer rules
 - `settings(key, value)`
 
-Even with SQLCipher, `password`, `notes` columns are additionally encrypted with a per-field AEAD key (defense in depth, and allows keeping the DB open while password fields stay sealed until needed).
+Even with whole-file AEAD encryption, `password_enc` and `notes_enc` columns are additionally encrypted with a per-field AEAD key (defense in depth).
 
 ## 4. Key files on disk (`%APPDATA%\Kunji\`)
 
-- `vault.kunji` — SQLCipher DB
+- `vault.db` — XChaCha20-Poly1305 encrypted SQLite envelope (`HUSKBX01`)
 - `keys.json` — **wrapped** keys only: master-wrapped vault key, recovery-wrapped vault key, PIN-wrapped quick-unlock key, Hello-wrapped key (with KDF params, nonces). No plaintext keys.
 - `settings.json` — non-secret UI prefs
 - Backups: user-chosen location, `.kunjibak`
